@@ -29,6 +29,7 @@ from .routers import (
     router_displays,
     router_passports,
     router_spectral,
+    router_icc,
 )
 from .routers.integrity import router as router_integrity
 
@@ -66,6 +67,7 @@ app.include_router(router_signoffs)
 app.include_router(router_displays)
 app.include_router(router_passports)
 app.include_router(router_spectral)
+app.include_router(router_icc)
 app.include_router(router_integrity)
 app.include_router(router_devices)
 app.include_router(router_measurements)

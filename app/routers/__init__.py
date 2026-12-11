@@ -19,6 +19,7 @@ from .signoffs import router as router_signoffs
 from .displays import router as router_displays
 from .passport import router as router_passports
 from .spectral import router as router_spectral
+from .icc import router as router_icc
 
 __all__ = [
     "router_devices",
@@ -39,4 +40,5 @@ __all__ = [
     "router_displays",
     "router_passports",
     "router_spectral",
+    "router_icc",
 ]

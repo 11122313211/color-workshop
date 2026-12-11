@@ -30,7 +30,7 @@ flowchart LR
 
 | 业务域 | 核心功能 |
 |---|---|
-| **工艺库与 2D/3D 色域** | 以“打印机 + 纸张 + 墨水 + ICC”为一等实体；支持 ICC 解析/替换/下载、2D CIE 1931 色度图、WebGL 真 3D 色域体积（Qhull 包络 + $L^*$ 切片 + 回退链）、双工艺色域交集对比。 |
+| **工艺库与 2D/3D 色域** | 以“打印机 + 纸张 + 墨水 + ICC”为一等实体；内置**零依赖二进制 ICC 深度解析**（v2 / v4 / v5-iccMAX、19 条结构校验、A2B/B2A LUT 精度探测与 **ICC.1:2022 HDR CICP / PQ / HLG / ADGC / HAGC** 能力识别与 OETF 对比曲线）、ICC 替换/下载、2D CIE 1931 色度图、WebGL 真 3D 色域体积（Qhull 包络 + $L^*$ 切片 + 回退链）、双工艺色域交集对比。 |
 | **LAB → CMYK 配方反查** | 支持 CMYK / RGB / GRAY 通道泛化；17⁴ 粗查表 + 多线性插值精搜层（插值引导、真实 `lcms2` 正向变换定夺，打破 8-bit 平台期）；明确标注 `recipe_kind="device_values"`（分色设备值），支持批量 CSV 与 JSON/Markdown 配方单导出。 |
 | **实测验证与补偿学习** | 回填分光光度计实测 Lab 后做模型误差补偿并重新反查；通过 `verified` 测量门禁的修正结果按 EMA（$\alpha=0.35$，通道截幅 $\pm 15\%$）沉淀为工艺级偏置，ICC 变更自动失效。 |
 | **可信测量闭环与印刷 QC** | 解析 CGATS.17（光谱/Lab/XYZ/RGB 乱序容错）与 Status-T 密度 TSV；五条规则自动分级（复测一致性、纸白比对、Lab↔XYZ/光谱交叉校验、物理量程、梯尺 3σ MAD 离群）；仅消费 `verified` 计算 GATF 四指标、Murray–Davies TVI、反差率 $K$、叠印率 $T$、灰平衡与均匀性，输出 R1–R8 规则诊断、双会话 Δ 对比、A4 双点验证样张与主观评价检查单。 |
@@ -64,19 +64,20 @@ color-workshop/
 │   │   ├── displays.py              # 显示器校准档案 / 软打样门禁 / 屏幕测量
 │   │   ├── passport.py              # 工艺护照生成 / 版本历史 / 导出
 │   │   ├── spectral.py              # 多光源同色异谱风险与会话光谱比对
+│   │   ├── icc.py                   # 零依赖 ICC 二进制深度体检、19 条校验与 HDR OETF 曲线
 │   │   ├── integrity.py             # 数据完整性扫描与 Dry Run / 修复接口
 │   │   └── main.py                  # 基础色彩计算与工具箱端点
-│   └── services/                    # 领域服务层（filedb / recipe / cgats / measurement_qa /
-│                                    #   density / diagnosis / calibration / pdfx / passport /
-│                                    #   spectral / lifecycle / integrity 等）
+│   └── services/                    # 领域服务层（icc/ 零依赖二进制解析与 HDR · filedb / recipe / cgats /
+│                                    #   measurement_qa / density / diagnosis / calibration / pdfx /
+│                                    #   passport / spectral / lifecycle / integrity 等）
 ├── static/
 │   ├── index.html                   # SPA 外壳（桌面侧边栏 + 窄屏底部导航与主题切换）
 │   ├── css/app.css                  # 设计令牌、组件样式、暗色主题与响应式适配
 │   ├── vendor/three/                # Three.js r187 本地依赖（MIT，含完整性校验记录）
-│   └── js/                          # 路由、API 客户端、Canvas/WebGL 色域组件与各业务视图
+│   └── js/                          # 路由、API 客户端、Canvas/WebGL 色域、ICC/HDR 体检组件与各业务视图
 ├── .github/workflows/ci.yml         # GitHub Actions 自动化测试工作流（Ubuntu + Python 3.12）
 ├── scripts/                         # 快启动器（launch.py）、完整性审计 CLI、数据清理、HTTP E2E 与截图脚本
-├── tests/                           # 297 项自动化测试（含 MIT 测试 ICC 与精度基线）
+├── tests/                           # 309 项自动化测试（含 MIT 测试 ICC 与精度基线）
 ├── docs/                            # 架构设计与版本演进文档
 ├── CHANGELOG.md                     # Keep a Changelog 版本变更记录
 ├── pytest.ini                       # Pytest 测试配置与标记（precision / slow / api）
@@ -129,10 +130,10 @@ python -m app.main
 
 ## 测试与 CI
 
-项目内置 297 项跨平台自动化测试（包含 MIT 许可测试 ICC、API 集成测试与精度基线回归门禁，配置见 [pytest.ini](pytest.ini)），并通过 GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在每次推送或拉取请求至 `main` 分支时自动在 Ubuntu + Python 3.12 环境执行 `pytest -q`。
+项目内置 309 项跨平台自动化测试（包含 MIT 许可测试 ICC、API 集成测试与精度基线回归门禁，配置见 [pytest.ini](pytest.ini)），并通过 GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在每次推送或拉取请求至 `main` 分支时自动在 Ubuntu + Python 3.12 环境执行 `pytest -q`。
 
 ```bash
-# 全量自动化测试（297 项，内置 MIT 测试 ICC，跨平台可直接运行）
+# 全量自动化测试（309 项，内置 MIT 测试 ICC，跨平台可直接运行）
 python -m pytest -q
 
 # 仅运行精度基线回归门禁（算法重构或依赖升级前后推荐）
@@ -154,7 +155,8 @@ python scripts/e2e_http.py
 
 | 模块 | 主要端点 |
 |---|---|
-| **工艺与生命周期** | `GET/POST /api/processes`、`GET/PATCH/DELETE /api/processes/{id}`、`GET/PUT /api/processes/{id}/icc`、`GET /api/processes/{id}/gamut`、`GET /api/processes/{id}/gamut/compare`、`POST /api/processes/{id}/archive\|restore`、`DELETE /api/processes/{id}/permanent?confirm={id}`、`GET /api/processes/{id}/dependencies` |
+| **工艺与生命周期** | `GET/POST /api/processes`、`GET/PATCH/DELETE /api/processes/{id}`、`GET/PUT /api/processes/{id}/icc`、`GET /api/processes/{id}/icc/inspect`、`GET /api/processes/{id}/gamut`、`GET /api/processes/{id}/gamut/compare`、`POST /api/processes/{id}/archive\|restore`、`DELETE /api/processes/{id}/permanent?confirm={id}`、`GET /api/processes/{id}/dependencies` |
+| **ICC 体检与 HDR** | `POST /api/icc/inspect`（零依赖二进制头/Tag/LUT/19 条校验/HDR CICP·ADGC·HAGC）、`POST /api/icc/validate`、`GET /api/icc/hdr/curves`（PQ ST 2084 / HLG BT.2100 / sRGB / γ2.2 对比曲线） |
 | **配方预测与监控** | `POST /api/recipes/predict`、`POST /api/recipes/verify`、`POST /api/recipes/forward`、`GET /api/recipes`、`GET /api/recipes/stats`、`GET /api/recipes/{rid}/export?format=json\|md` |
 | **测量、QC 与校准** | `POST/GET/DELETE /api/qc/measurements`、`POST /api/qc/measurements/import`、`GET /api/qc/ink-quality`、`GET /api/qc/compare`、`GET /api/qc/trend`、`POST /api/qc/testform`、`GET/POST/DELETE /api/qc/evaluations`、`POST /api/qc/calibration/form`、`GET /api/qc/calibration`、`POST /api/qc/calibration/apply`、`GET /api/qc/calibration/history` |
 | **印前与软打样** | `POST /api/files/preflight`（支持图像/PDF、工艺护照指纹门禁与 PrintGuard 机读 JSON 消费）、`POST /api/files/preflight/printguard`、`POST /api/files/spot-check`（专色色域/$\Delta E_{00}$ 核验）、`POST /api/files/convert`、`POST /api/files/pdfx`、`GET/POST /api/displays`、`POST /api/displays/{id}/activate\|calibrations\|measurements`、`GET /api/displays/active-status` |
@@ -193,7 +195,7 @@ python scripts/e2e_http.py
 
 完整变更明细请查阅 [CHANGELOG.md](CHANGELOG.md)。
 
-- **V0.11（当前优化版）**：归档优先生命周期、完整性扫描与 Dry Run 修复、护照历史与签样引用、无障碍增强；以及全项目审计优化（跨实例存储并发锁、算法向量化与零警告、ICC 纸白校验/复测 QA/校准幂等/漂移公式修复、路由流控与 N+1 消除、前端 Display-P3 OETF 修正与泄漏治理、快启动器与跨平台规范补齐，测试持续扩充至 297 项）。
+- **V0.11（当前优化版）**：归档优先生命周期、完整性扫描与 Dry Run 修复、护照历史与签样引用、无障碍增强；以及全项目审计优化（跨实例存储并发锁、算法向量化与零警告、ICC 纸白校验/复测 QA/校准幂等/漂移公式修复、路由流控与 N+1 消除、前端 Display-P3 OETF 修正与泄漏治理、快启动器与零依赖 ICC 二进制体检/HDR 传输曲线收编，测试持续扩充至 309 项）。
 - **V0.10**：版本化不可变工艺护照、`device_values` 配方语义、四光源光谱同色异谱风险评估与签样护照门禁。
 - **V0.9**：PDF 深度预检（字体嵌入/出血/有效 DPI/开本）、PDF/X-4 结构封装、签样状态机与显示器软打样门禁。
 - **V0.7 – V0.8**：ISO 12647-7 风格编号校准版、双基准校准报告、Lab 有效网点反演校正曲线与多轮收敛追踪。

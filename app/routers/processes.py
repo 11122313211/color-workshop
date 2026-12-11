@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from ..models.schemas import ProcessArchiveRequest
 from ..services.compensation import CompensationStore
+from ..services.icc import IccParseError, inspect_and_validate
 from ..services.lifecycle import (
     ProcessNotArchivedError,
     archived_detail,
@@ -325,6 +326,28 @@ def download_icc(pid: str):
             )
         },
     )
+
+
+@router.get("/{pid}/icc/inspect")
+async def inspect_process_icc(pid: str):
+    """对工艺绑定的 ICC 执行零依赖二进制深度解析、19 条结构校验、LUT 精度与 HDR 能力检测。"""
+    doc = process_store.get(pid)
+    if not doc:
+        raise HTTPException(404, "工艺不存在")
+    data = read_icc_or_409(process_store, pid)
+    filename = doc.get("icc_original_name") or f"{pid}.icc"
+    try:
+        report = await asyncio.to_thread(inspect_and_validate, data, filename=filename)
+    except IccParseError as exc:
+        raise HTTPException(
+            400,
+            detail={"code": exc.code, "message": str(exc), "detail": exc.detail},
+        ) from exc
+    return {
+        "process_id": pid,
+        "process_name": doc.get("name", ""),
+        **report,
+    }
 
 
 @router.get("/{pid}/gamut")

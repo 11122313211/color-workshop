@@ -7,6 +7,7 @@
 ## [Unreleased]
 
 ### 新增（Added）
+- **零依赖 ICC 二进制深度解析与 HDR（CICP / PQ / HLG）能力**：新增纯标准库 ICC 解析与校验包 `app/services/icc/`（支持 128B 头部解析、v2/v4/v5-iccMAX 版本族识别、Tag 表防御式解码、A2B/B2A LUT 精度探测、19 条结构校验规则含 Monochrome `GRAY/kTRC` 规范、ICC.1:2022 CICP/ADGC/HAGC 检测与纯 NumPy ST 2084 PQ / BT.2100 HLG 传输特性曲线）；增强 `ProcessStore.parse_meta` 元数据，新增 `GET /api/processes/{pid}/icc/inspect`、`POST /api/icc/inspect`、`POST /api/icc/validate` 与 `GET /api/icc/hdr/curves` 接口；前端新增工艺详情「深度体检 / HDR」弹窗与工具箱「ICC 体检 · HDR」标签页（含 log-x 坐标 OETF 对比曲线）。
 - **动态端口快启动器与跨平台规范**：新增 `scripts/launch.py`（`port=0` 套接字先绑后传防端口冲突、`data/.runtime.json` 单实例复用与服务身份校验、通配地址回环映射、Edge/Chrome `--app=` 独立窗口拉起及默认浏览器回退）、根目录 `启动色彩工坊.bat`、单元测试 `tests/test_launch.py` 及 `.gitattributes` 换行符规范，并在 `README.md` 补充与 `PackStudio` / `printguard-pro` 的定位边界说明。
 - **仓库工程化与 CI 维护**：新增 GitHub Actions 自动化测试工作流（`.github/workflows/ci.yml`，Ubuntu + Python 3.12）、`.editorconfig` 统一编码与缩进规范、`CHANGELOG.md` 及 README 实时 CI/技术栈徽章。
 - **跨项目印前联动（`dcaeb29`）**：打通 PrintGuard 机读预检报告消费接口（`POST /api/files/preflight/printguard`）、工艺护照 ICC 指纹门禁与专色色域 $\Delta E_{00}$ 核验（`POST /api/files/spot-check`）。

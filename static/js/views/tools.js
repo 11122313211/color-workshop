@@ -7,6 +7,7 @@ import {
   openModal, confirmDanger, esc, safeHex,
 } from "../components.js";
 import { STANDARD_GAMUTS } from "../gamut-view.js";
+import { drawHdrCurves, renderIccInspectReport } from "../icc-inspector.js";
 
 let processes = [];
 let displays = [];
@@ -16,6 +17,7 @@ const TOOLS = [
   ["deltae", "ΔE 对比", "两组 Lab 颜色色差检测"],
   ["gamut", "色域对比", "CIE 1931 色度图"],
   ["convert", "色彩转换器", "常见色彩空间互转"],
+  ["icc", "ICC 体检 · HDR", "零依赖二进制解析、19 条结构校验、LUT 精度与 PQ/HLG 传输曲线"],
   ["display", "显示器", "校准档案与软打样门禁"],
   ["integrity", "数据维护", "完整性扫描、Dry Run 与修复"],
 ];
@@ -80,6 +82,7 @@ export async function renderToolsView(view, params = {}) {
   buildDeltaE(view.querySelector("#tool-deltae"));
   buildGamut(view.querySelector("#tool-gamut"), ctx);
   buildConvert(view.querySelector("#tool-convert"));
+  buildIccInspector(view.querySelector("#tool-icc"), ctx);
   buildDisplay(view.querySelector("#tool-display"), ctx);
   buildIntegrity(view.querySelector("#tool-integrity"), ctx);
 }
@@ -1062,4 +1065,115 @@ function openDisplayMeasurement(disp, box, ctx) {
       toast(e.message, "err");
     }
   });
+}
+
+/* ---------- ICC 深度体检与 HDR 传输曲线 ---------- */
+function buildIccInspector(box, ctx) {
+  let hdrPayload = null;
+  let cleanupReport = () => {};
+  let cleanupStandalone = () => {};
+  ctx.onCleanup(() => {
+    cleanupReport();
+    cleanupStandalone();
+  });
+
+  const procOptions = processes
+    .map((p) => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.icc_meta?.device_space || "")}${p.icc_meta?.version_family ? ` (${esc(p.icc_meta.version_family)})` : ""}</option>`)
+    .join("");
+
+  box.innerHTML = `
+    <div class="field-row" style="align-items:flex-end">
+      <div class="field" style="flex:1; min-width:220px">
+        <label>上传任意 ICC / ICM 文件（支持 v2 / v4 / v5-iccMAX / HDR 显示器档案）</label>
+        <input class="input" id="icc-insp-file" type="file" accept=".icc,.icm">
+      </div>
+      <button class="btn" id="icc-insp-upload" type="button">${icon("search")}解析上传文件</button>
+    </div>
+    ${processes.length ? `
+      <div class="field-row" style="margin-top:10px; align-items:flex-end">
+        <div class="field" style="flex:1; min-width:220px">
+          <label>或直接体检已有工艺库 ICC</label>
+          <select class="input" id="icc-insp-proc">${procOptions}</select>
+        </div>
+        <button class="btn btn-secondary" id="icc-insp-proc-btn" type="button">${icon("stack")}体检所选工艺</button>
+      </div>` : ""}
+
+    <div id="icc-insp-result" style="margin-top:16px"></div>
+
+    <div class="card" id="icc-hdr-standalone" style="margin-top:16px; padding:12px 14px">
+      <div class="card-title" style="font-size:14px">${icon("chart")}HDR OETF 参考对比曲线（PQ ST 2084 / HLG BT.2100 / sRGB / γ2.2）</div>
+      <p class="swatch-meta" style="margin-top:4px">权威规范常量锁定：PQ 50% 信号 ↔ 92.25 nits（满量程 10000 nits）；HLG 50% 信号 ↔ 1/12 场景线性参考白。</p>
+      <canvas id="icc-hdr-canvas" role="img" aria-label="HDR OETF 参考对比曲线"
+        style="width:100%; height:240px; display:block; margin-top:8px; border-radius:8px; border:1px solid var(--separator)"></canvas>
+      <div id="icc-hdr-legend" style="display:flex; gap:12px; flex-wrap:wrap; margin-top:8px; font-size:12px"></div>
+    </div>
+  `;
+
+  const resultBox = box.querySelector("#icc-insp-result");
+  const standaloneCard = box.querySelector("#icc-hdr-standalone");
+  const standaloneCanvas = box.querySelector("#icc-hdr-canvas");
+  const legendBox = box.querySelector("#icc-hdr-legend");
+
+  const ensureHdrCurves = async () => {
+    if (hdrPayload) return hdrPayload;
+    hdrPayload = await apiGet("/api/icc/hdr/curves", { signal: ctx.signal });
+    return hdrPayload;
+  };
+
+  // 首屏加载独立 HDR 参考曲线
+  ensureHdrCurves()
+    .then((payload) => {
+      if (!ctx.isActive()) return;
+      const colors = { pq: "#ff3b30", hlg: "#007aff", srgb: "#34c759", gamma22: "#8e8e93" };
+      legendBox.innerHTML = (payload.curves || [])
+        .map((c) => `<span style="display:inline-flex;align-items:center;gap:5px"><span style="width:12px;height:3px;border-radius:2px;background:${colors[c.id] || "#888"}"></span>${esc(c.label)}</span>`)
+        .join("");
+      const redraw = () => drawHdrCurves(standaloneCanvas, payload);
+      redraw();
+      cleanupStandalone = observeRedraw(standaloneCanvas, redraw);
+    })
+    .catch(() => { /* 忽略取消或离线 */ });
+
+  const showReport = async (report) => {
+    cleanupReport();
+    const curves = await ensureHdrCurves().catch(() => null);
+    if (!ctx.isActive()) return;
+    if (standaloneCard) standaloneCard.style.display = "none";
+    cleanupReport = renderIccInspectReport(resultBox, report, { hdrPayload: curves, showCurvesAlways: true });
+  };
+
+  box.querySelector("#icc-insp-upload").addEventListener("click", async () => {
+    const input = box.querySelector("#icc-insp-file");
+    const file = input.files && input.files[0];
+    if (!file) return toast("请先选择 .icc 或 .icm 文件", "warn");
+    resultBox.innerHTML = `<div class="spinner"></div>`;
+    try {
+      const report = await apiPostRaw(
+        "/api/icc/inspect",
+        { filename: file.name },
+        new Uint8Array(await file.arrayBuffer()),
+        { signal: ctx.signal },
+      );
+      await showReport(report);
+    } catch (e) {
+      if (e.name === "AbortError") return;
+      resultBox.innerHTML = `<div class="issue issue-error">${icon("xmark")}<span>${esc(e.message)}</span></div>`;
+    }
+  });
+
+  const procBtn = box.querySelector("#icc-insp-proc-btn");
+  if (procBtn) {
+    procBtn.addEventListener("click", async () => {
+      const pid = box.querySelector("#icc-insp-proc").value;
+      if (!pid) return;
+      resultBox.innerHTML = `<div class="spinner"></div>`;
+      try {
+        const report = await apiGet(`/api/processes/${encodeURIComponent(pid)}/icc/inspect`, { signal: ctx.signal });
+        await showReport(report);
+      } catch (e) {
+        if (e.name === "AbortError") return;
+        resultBox.innerHTML = `<div class="issue issue-error">${icon("xmark")}<span>${esc(e.message)}</span></div>`;
+      }
+    });
+  }
 }

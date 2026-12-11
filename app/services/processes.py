@@ -23,6 +23,7 @@ import numpy as np
 from PIL import ImageCms
 
 from .filedb import JsonStore, MAINTENANCE_LOCK
+from .icc import IccInspectError, inspect_and_validate, parse_header
 
 
 class ProcessArchivedError(Exception):
@@ -55,9 +56,15 @@ PROCESS_MEASUREMENT_CONDITIONS = ("", "M0", "M1", "M2")
 def detect_device_space(icc: bytes) -> str:
     """从 ICC 头部探测设备色彩空间。
 
-    各厂商 profile 头部偏移存在差异（部分文件无 preferred CMM 字段），
-    故不依赖固定偏移，而是定位设备类签名（prtr/mntr/...）后取其后 4 字节。
+    优先经标准 128 字节头偏移 16–19 解析；仅当非标准测试片段无 acsp 魔数时，
+    退回旧式签名扫描以保持向后兼容。
     """
+    try:
+        space = parse_header(icc).color_space.strip().upper()
+        if space in SPACE_CHANNELS:
+            return space
+    except IccInspectError:
+        pass
     for cls in (b"prtr", b"mntr", b"scnr", b"spac", b"link", b"abst"):
         i = icc.find(cls, 0, 64)
         if i >= 0:
@@ -78,15 +85,41 @@ class ProcessStore:
 
     @staticmethod
     def parse_meta(icc_bytes: bytes) -> dict:
-        """解析 ICC 元数据：描述、版权、设备类与色彩空间。"""
+        """解析 ICC 元数据：描述、版权、设备类/色彩空间、版本族、结构校验与 HDR 摘要。"""
         prof = ImageCms.getOpenProfile(io.BytesIO(icc_bytes))
         space = detect_device_space(icc_bytes)
-        return {
+        meta: dict = {
             "description": ImageCms.getProfileDescription(prof).strip(),
             "copyright": ImageCms.getProfileCopyright(prof).strip()[:200],
             "device_space": space,
             "channels": SPACE_CHANNELS.get(space, 3),
         }
+        try:
+            inspected = inspect_and_validate(icc_bytes)
+            hdr = inspected["hdr"]
+            val = inspected["validation"]
+            meta.update({
+                "version": inspected["header"]["version"]["label"],
+                "version_family": inspected["version_family"],
+                "device_class": inspected["header"]["device_class"],
+                "device_class_label": inspected["header"]["device_class_label"],
+                "pcs": inspected["header"]["pcs"].strip(),
+                "tag_count": inspected["tag_count"],
+                "validation": {
+                    "valid": val["valid"],
+                    **val["counts"],
+                },
+                "hdr": {
+                    "is_hdr": hdr["is_hdr"],
+                    "transfer_label": hdr["transfer_label"],
+                    "primaries_label": hdr["primaries_label"],
+                    "has_adgc": hdr["has_adgc"],
+                    "has_hagc": hdr["has_hagc"],
+                },
+            })
+        except IccInspectError:
+            pass
+        return meta
 
     # -- CRUD -----------------------------------------------------------
 

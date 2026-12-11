@@ -14,6 +14,7 @@ import {
   labToHex, sparkline, openModal, confirmDanger, drawCie, fetchSpectrum,
 } from "../components.js";
 import { createGamutView, SRGB_XY } from "../gamut-view.js";
+import { openProcessIccInspectModal, hdrBadgeHtml, validationBadgeHtml } from "../icc-inspector.js";
 import { updateNavCount } from "./shell.js";
 
 /* ---------- 列表页 ---------- */
@@ -227,6 +228,8 @@ function cardHtml(p) {
     <div class="proc-chips">
       ${archived ? `<span class="badge badge-gray">${icon("stack")}已归档</span>` : ""}
       <span class="badge ${space === "CMYK" ? "badge-blue" : space === "GRAY" ? "badge-gray" : "badge-gray"}">${space} · ${p.icc_meta.channels}通道</span>
+      ${p.icc_meta.version_family ? `<span class="chip chip-mono">${esc(p.icc_meta.version_family)}</span>` : ""}
+      ${p.icc_meta.hdr?.is_hdr ? `<span class="badge badge-orange">${icon("sun")}HDR${p.icc_meta.hdr.transfer_label ? ` · ${esc(p.icc_meta.hdr.transfer_label)}` : ""}</span>` : ""}
       ${p.paper ? `<span class="chip">${esc(p.paper)}</span>` : ""}
       ${p.measurement_condition ? `<span class="chip chip-mono">${esc(p.measurement_condition)}</span>` : ""}
     </div>
@@ -1776,6 +1779,9 @@ export async function renderProcessDetail(view, params) {
         <div class="card-title">${icon("stack")}ICC 特性文件</div>
         <dl class="kv" style="margin-top:10px">
           <dt>设备色彩空间</dt><dd>${esc(p.icc_meta.device_space)}（${p.icc_meta.channels} 通道）</dd>
+          ${p.icc_meta.version ? `<dt>ICC 版本</dt><dd>${esc(p.icc_meta.version)}（${esc(p.icc_meta.version_family || "-")}）${p.icc_meta.pcs ? ` · PCS ${esc(p.icc_meta.pcs)}` : ""}</dd>` : ""}
+          ${p.icc_meta.validation ? `<dt>结构校验</dt><dd>${validationBadgeHtml(p.icc_meta.validation)}</dd>` : ""}
+          ${p.icc_meta.hdr ? `<dt>HDR 能力</dt><dd>${hdrBadgeHtml(p.icc_meta.hdr)}</dd>` : ""}
           <dt>测量条件</dt><dd>${esc(p.measurement_condition || "未登记")}</dd>
           <dt>ICC 指纹</dt><dd><span class="chip chip-mono">${esc((p.icc_sha256 || "").slice(0, 8))}</span></dd>
           <dt>文件名</dt><dd>${esc(p.icc_original_name)}</dd>
@@ -1788,6 +1794,7 @@ export async function renderProcessDetail(view, params) {
           <dt>创建时间</dt><dd>${esc(p.created_at)}</dd>
         </dl>
         <div style="margin-top:14px; display:flex; gap:10px; flex-wrap:wrap">
+          <button class="btn btn-sm" id="btn-icc-inspect" type="button">${icon("search")}深度体检 / HDR</button>
           <a class="btn btn-secondary btn-sm" href="/api/processes/${encodeURIComponent(p.id)}/icc" download="${esc(p.icc_original_name)}">${icon("download")}下载 ICC</a>
           <button class="btn btn-secondary btn-sm" id="btn-replace"
             ${archived ? `disabled aria-disabled="true" title="工艺已归档，恢复后才能替换 ICC"` : ""}>${icon("swap")}替换 ICC</button>
@@ -1827,6 +1834,7 @@ export async function renderProcessDetail(view, params) {
   }
 
   view.querySelector(".btn-back").addEventListener("click", () => (location.hash = "#/processes"));
+  view.querySelector("#btn-icc-inspect")?.addEventListener("click", () => openProcessIccInspectModal(p));
   if (!archived) {
     view.querySelector("#btn-use").addEventListener("click", () => (location.hash = `#/recipes?process=${encodeURIComponent(p.id)}`));
     view.querySelector("#btn-edit").addEventListener("click", () =>
