@@ -55,7 +55,7 @@ def process_payload(response):
 # 0. 静态页与 API 健康
 r = client.get("/api/health")
 ok &= check("健康检查", r.status_code == 200 and r.json()["status"] == "ok", r.text[:80])
-ok &= check("版本号 v0.11.0", r.json().get("version") == "0.11.0")
+ok &= check("版本号 v0.12.0", r.json().get("version") == "0.12.0")
 r = client.get("/", follow_redirects=False)
 ok &= check("根路径重定向", r.status_code == 307 and r.headers["location"] == "/static/index.html")
 r = client.get("/static/index.html")

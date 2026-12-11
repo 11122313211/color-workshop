@@ -36,7 +36,7 @@ from .routers.integrity import router as router_integrity
 app = FastAPI(
     title="色彩工坊 · 工艺色彩证据平台",
     description="面向印前的数值优化与光谱证据闭环：测—析—校—验—迭代端到端自动化",
-    version="0.11.0",
+    version="0.12.0",
 )
 
 # 默认仅允许本机回环来源跨域，生产/局域网部署可通过 COLORFORGE_CORS_ORIGINS（逗号分隔）显式配置
