@@ -75,13 +75,15 @@ color-workshop/
 │   ├── vendor/three/                # Three.js r187 本地依赖（MIT，含完整性校验记录）
 │   └── js/                          # 路由、API 客户端、Canvas/WebGL 色域组件与各业务视图
 ├── .github/workflows/ci.yml         # GitHub Actions 自动化测试工作流（Ubuntu + Python 3.12）
-├── scripts/                         # 完整性审计 CLI、数据清理、HTTP E2E 与截图脚本
-├── tests/                           # 290 项自动化测试（含 MIT 测试 ICC 与精度基线）
+├── scripts/                         # 快启动器（launch.py）、完整性审计 CLI、数据清理、HTTP E2E 与截图脚本
+├── tests/                           # 297 项自动化测试（含 MIT 测试 ICC 与精度基线）
 ├── docs/                            # 架构设计与版本演进文档
 ├── CHANGELOG.md                     # Keep a Changelog 版本变更记录
 ├── pytest.ini                       # Pytest 测试配置与标记（precision / slow / api）
 ├── requirements.txt
 ├── .editorconfig                    # 跨平台编码、缩进与换行符规范
+├── .gitattributes                   # 跨平台文本换行符（含 .bat CRLF）与二进制资产声明
+├── 启动色彩工坊.bat                  # Windows 一键双击快启动入口
 └── LICENSE
 ```
 
@@ -99,21 +101,25 @@ cd color-workshop
 # 安装 Python 依赖（推荐 Python 3.12+）
 pip install -r requirements.txt
 
-# 启动本地服务（默认端口 2354）
+# 方式一：日常快启动（推荐，自动申请空闲端口并打开独立应用窗口，避免 2354 端口冲突）
+# Windows 可直接双击根目录的 启动色彩工坊.bat，或命令行运行：
+python scripts/launch.py
+
+# 方式二：固定端口服务模式（默认 2354，适合接口调试、E2E 与外部系统联动）
 python -m uvicorn app.main:app --host 127.0.0.1 --port 2354
 # 或直接运行模块入口（读取 COLORFORGE_HOST / COLORFORGE_PORT，默认 127.0.0.1:2354）
 python -m app.main
 ```
 
 启动后访问：
-- **Web 应用**：`http://127.0.0.1:2354/`
-- **交互式 API 文档（Swagger UI）**：`http://127.0.0.1:2354/docs`
+- **方式一（日常快启动）**：服务就绪后自动拉起独立应用窗口，并在终端输出本次动态分配的访问地址与 `/docs` 接口文档地址
+- **方式二（固定端口模式）**：**Web 应用** `http://127.0.0.1:2354/` · **交互式 API 文档（Swagger UI）** `http://127.0.0.1:2354/docs`
 
 ### 2. 可选环境变量
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `COLORFORGE_HOST` | `127.0.0.1` | `python -m app.main` 启动时的监听地址 |
+| `COLORFORGE_HOST` | `127.0.0.1` | `python -m app.main` 与 `scripts/launch.py` 的默认监听地址 |
 | `COLORFORGE_PORT` | `2354` | `python -m app.main` 启动时的默认监听端口 |
 | `COLORFORGE_DATA_DIR` | `./data` | 运行时 JSON 与 ICC 存储目录（用于多环境/测试隔离） |
 | `COLORFORGE_CORS_ORIGINS` | 本地 `localhost`/`127.0.0.1` | 逗号分隔的允许跨域来源列表 |
@@ -123,10 +129,10 @@ python -m app.main
 
 ## 测试与 CI
 
-项目内置 290 项跨平台自动化测试（包含 MIT 许可测试 ICC、API 集成测试与精度基线回归门禁，配置见 [pytest.ini](pytest.ini)），并通过 GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在每次推送或拉取请求至 `main` 分支时自动在 Ubuntu + Python 3.12 环境执行 `pytest -q`。
+项目内置 297 项跨平台自动化测试（包含 MIT 许可测试 ICC、API 集成测试与精度基线回归门禁，配置见 [pytest.ini](pytest.ini)），并通过 GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在每次推送或拉取请求至 `main` 分支时自动在 Ubuntu + Python 3.12 环境执行 `pytest -q`。
 
 ```bash
-# 全量自动化测试（290 项，内置 MIT 测试 ICC，跨平台可直接运行）
+# 全量自动化测试（297 项，内置 MIT 测试 ICC，跨平台可直接运行）
 python -m pytest -q
 
 # 仅运行精度基线回归门禁（算法重构或依赖升级前后推荐）
@@ -171,11 +177,23 @@ python scripts/e2e_http.py
 
 ---
 
+## 与配套项目的定位边界
+
+在包装与印刷印前工具矩阵中，三个核心仓库按 **「定标准 → 做装配 → 做审稿」** 分工协作，通过 ICC 档案、CGATS.17 实测文件与不可变工艺护照松耦合衔接：
+
+| 项目 | 一句话定位 | 核心能力与专属壁垒 |
+|---|---|---|
+| **color-workshop**（本仓库） | **色彩工程与工艺中枢**（持久化 · 管设备与标准） | 工艺 ICC 生命周期库、LAB→CMYK 数值配方反查与 EMA 补偿、真 3D 色域体积对比、五规则测量 QC、ISO 12647-7/10128 多轮校准收敛、四光源光谱同色异谱、PDF/X-4 封装、工艺护照与签样放行门禁 |
+| **[PackStudio](https://github.com/11122313211/PackStudio)** | **单件包装印前装配台**（无状态 · 4 依赖轻量出片） | 18 类参数化刀版、14 项机械校验、3D 折叠、图稿拖放落位与轻量化单次 ICC 体检/软打样/CMYK 转档、五格式矢量刀版与高清展平图交付 |
+| **[printguard-pro](https://github.com/11122313211/printguard-pro)** | **纯前端审稿打样与 AI 桥接台**（零构建 · 即开即用） | DXF 任意刀模逆向折叠、Adobe Illustrator CEP 联动、FOGRA39 像素级软打样、CIP3 墨区/损耗估算，并通过桥接模块消费本仓库的工艺护照与专色色域门禁 |
+
+---
+
 ## 版本演进
 
 完整变更明细请查阅 [CHANGELOG.md](CHANGELOG.md)。
 
-- **V0.11（当前优化版）**：归档优先生命周期、完整性扫描与 Dry Run 修复、护照历史与签样引用、无障碍增强；以及全项目审计优化（跨实例存储并发锁、算法向量化与零警告、ICC 纸白校验/复测 QA/校准幂等/漂移公式修复、路由流控与 N+1 消除、前端 Display-P3 OETF 修正与泄漏治理、测试扩充至 277 项，后续持续迭代至 290 项）。
+- **V0.11（当前优化版）**：归档优先生命周期、完整性扫描与 Dry Run 修复、护照历史与签样引用、无障碍增强；以及全项目审计优化（跨实例存储并发锁、算法向量化与零警告、ICC 纸白校验/复测 QA/校准幂等/漂移公式修复、路由流控与 N+1 消除、前端 Display-P3 OETF 修正与泄漏治理、快启动器与跨平台规范补齐，测试持续扩充至 297 项）。
 - **V0.10**：版本化不可变工艺护照、`device_values` 配方语义、四光源光谱同色异谱风险评估与签样护照门禁。
 - **V0.9**：PDF 深度预检（字体嵌入/出血/有效 DPI/开本）、PDF/X-4 结构封装、签样状态机与显示器软打样门禁。
 - **V0.7 – V0.8**：ISO 12647-7 风格编号校准版、双基准校准报告、Lab 有效网点反演校正曲线与多轮收敛追踪。

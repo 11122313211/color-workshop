@@ -7,6 +7,7 @@
 ## [Unreleased]
 
 ### 新增（Added）
+- **动态端口快启动器与跨平台规范**：新增 `scripts/launch.py`（`port=0` 套接字先绑后传防端口冲突、`data/.runtime.json` 单实例复用与服务身份校验、通配地址回环映射、Edge/Chrome `--app=` 独立窗口拉起及默认浏览器回退）、根目录 `启动色彩工坊.bat`、单元测试 `tests/test_launch.py` 及 `.gitattributes` 换行符规范，并在 `README.md` 补充与 `PackStudio` / `printguard-pro` 的定位边界说明。
 - **仓库工程化与 CI 维护**：新增 GitHub Actions 自动化测试工作流（`.github/workflows/ci.yml`，Ubuntu + Python 3.12）、`.editorconfig` 统一编码与缩进规范、`CHANGELOG.md` 及 README 实时 CI/技术栈徽章。
 - **跨项目印前联动（`dcaeb29`）**：打通 PrintGuard 机读预检报告消费接口（`POST /api/files/preflight/printguard`）、工艺护照 ICC 指纹门禁与专色色域 $\Delta E_{00}$ 核验（`POST /api/files/spot-check`）。
 - **PDF 渲染内容核验与签样门禁（`cc3e6e2`）**：基于 `pypdfium2` 72 DPI 光栅化新增空白页告警（`blank_page_suspect`）及 PDF/X-4 封装墨量漂移门禁（`ink_drift_suspect`）。
