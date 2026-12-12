@@ -18,9 +18,14 @@ let state = {
   processId: null,
   intent: "relative_colorimetric",
   converted: null,
+  showGamutMask: false,
   pdfx: null,           // PDF/X-4 封装结果
   pdfxProcessId: null,
   pdfxStrict: true,
+  imposeNup: 4,
+  imposeSheet: "SRA3",
+  imposeRepeat: false,
+  imposeResult: null,
   displayStatus: null,  // 软打样显示器校准状态
 };
 let uploadSeq = 0;
@@ -83,8 +88,9 @@ export async function renderFilesView(view, params = {}) {
 function reset() {
   state = {
     file: null, report: null, processes: state.processes || [], processId: null,
-    intent: "relative_colorimetric", converted: null,
+    intent: "relative_colorimetric", converted: null, showGamutMask: false,
     pdfx: null, pdfxProcessId: null, pdfxStrict: true,
+    imposeNup: 4, imposeSheet: "SRA3", imposeRepeat: false, imposeResult: null,
     displayStatus: state.displayStatus || null,
   };
 }
@@ -198,6 +204,7 @@ function uploadBody(view) {
         <dt>输出意图</dt><dd>${r.pdf.has_output_intent ? `<span class="badge badge-green">已嵌入</span>` : `<span class="badge badge-orange">未嵌入</span>`}</dd>
         <dt>渲染验证</dt><dd>${renderVerdictBadge(r.render_verification || r.pdf.render_verification)}</dd>
         <dt>图像对象</dt><dd>${r.pdf.images.length ? r.pdf.images.slice(0, 4).map((im) => `第${im.page}页 ${im.px[0]}×${im.px[1]} ${esc(im.colorspace)}${im.effective_dpi != null ? ` · ${im.effective_dpi} DPI` : ""}`).join("；") + (r.pdf.images.length > 4 ? "…" : "") : "无位图对象"}</dd>
+        <dt>矢量色彩空间</dt><dd>${(r.pdf.vector_colorspaces?.spaces || []).length ? (r.pdf.vector_colorspaces.spaces).map(esc).join("、") + (r.pdf.vector_colorspaces.has_device_rgb ? ` <span class="badge badge-orange">含矢量 RGB</span>` : "") : "—"}</dd>
         <dt>专色</dt><dd>${r.pdf.spot_colors.length ? r.pdf.spot_colors.map(esc).join("、") : "—"}</dd>
         <dt>字体</dt><dd>${fontText || `${r.pdf.fonts} 个字体对象`}${fe && fe.not_embedded.length ? `<div class="row-sub" style="margin-top:4px">未嵌入：${fe.not_embedded.slice(0, 4).map((f) => esc(f.name)).join("、")}${fe.not_embedded.length > 4 ? " …" : ""}</div>` : ""}${r.pdf.transparency ? '<div class="row-sub" style="margin-top:4px">含透明对象</div>' : ""}</dd>
       </dl>
@@ -260,6 +267,31 @@ function pdfxBody(view) {
     </label>
     <div class="issue issue-info" style="margin-top:12px">${icon("info")}<span>写入 OutputIntent、XMP GTS_PDFXVersion、TrimBox/BleedBox；不改变页面内容与色彩空间。结构级合规，交付前仍需 Acrobat Preflight 复核。</span></div>
     <div style="margin-top:14px"><button class="btn" id="btn-pdfx">${icon("doc")}封装为 PDF/X-4</button></div>
+  </div>
+  <div class="step-card" style="margin-top:12px">
+    <div style="font-weight:600;font-size:14px;margin-bottom:8px">${icon("stack")}纯矢量 N-up 拼版（可选 · 自动绘制裁切线 / 套准标 / CMYK 测控条）</div>
+    <div class="field-row">
+      <div class="field" style="max-width:140px">
+        <label>拼版数</label>
+        <select class="input" id="sel-impose-nup">
+          ${[2, 4, 6, 8, 9, 12].map((n) => `<option value="${n}" ${n === state.imposeNup ? "selected" : ""}>${n} 拼（${n}-up）</option>`).join("")}
+        </select>
+      </div>
+      <div class="field" style="max-width:160px">
+        <label>大纸规格</label>
+        <select class="input" id="sel-impose-sheet">
+          ${["SRA3", "A3", "A4", "B3"].map((s) => `<option value="${s}" ${s === state.imposeSheet ? "selected" : ""}>${s}（横版）</option>`).join("")}
+        </select>
+      </div>
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px;align-self:flex-end;padding-bottom:8px">
+        <input type="checkbox" id="chk-impose-repeat" ${state.imposeRepeat ? "checked" : ""}> 单页重复铺满（名片/标签）
+      </label>
+    </div>
+    <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <button class="btn btn-secondary btn-sm" id="btn-impose">${icon("stack")}生成矢量拼版 PDF</button>
+      ${state.imposeResult ? `<button class="btn btn-sm" id="btn-impose-dl">${icon("download")}下载 ${esc(state.imposeResult.filename)}</button>
+        <span class="swatch-meta">${state.imposeResult.output_sheets} 大张 · ${state.imposeResult.layout.cols}×${state.imposeResult.layout.rows} · 缩放 ${(state.imposeResult.scale * 100).toFixed(1)}%</span>` : ""}
+    </div>
   </div>`;
 }
 
@@ -380,19 +412,28 @@ function convertBody(view) {
     ? `<div class="issue issue-${sp.calibrated ? "info" : "warn"}" style="margin-bottom:12px">${icon(sp.calibrated ? "check" : "warn")}<span>${esc(sp.message)}${sp.expires_at ? `（到期 ${esc(sp.expires_at)}）` : ""}</span></div>`
     : "";
   const previewUri = safeImageUri(c.preview_b64);
+  const gw = c.gamut_warning || {};
+  const maskUri = safeImageUri(gw.mask_b64);
+  const showingMask = !!(state.showGamutMask && maskUri);
+  const shownUri = showingMask ? maskUri : previewUri;
+  const oogPct = typeof gw.out_of_gamut_ratio === "number" ? `${(gw.out_of_gamut_ratio * 100).toFixed(1)}%` : "—";
   return `<div class="step-card">
     ${spLine}
     <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; align-items:start">
       <div>
-        <div style="font-size:13px;font-weight:600;color:var(--label-2);margin-bottom:8px">软打样预览（模拟成品外观）</div>
-        ${previewUri ? `<img src="${previewUri}" style="max-width:100%; border-radius:12px; box-shadow:var(--shadow-card)" alt="软打样预览">` : `<div class="swatch-meta">预览不可用</div>`}
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+          <span style="font-size:13px;font-weight:600;color:var(--label-2)">${showingMask ? "色域越界热图（品红 = ΔE > 3.0）" : "软打样预览（模拟成品外观）"}</span>
+          ${maskUri ? `<button class="btn btn-secondary btn-sm" id="btn-toggle-oog" type="button">${icon("eye")}${showingMask ? "切回软打样" : "查看越界掩图"}</button>` : ""}
+        </div>
+        ${shownUri ? `<img src="${shownUri}" style="max-width:100%; border-radius:12px; box-shadow:var(--shadow-card)" alt="${showingMask ? "色域越界热图" : "软打样预览"}">` : `<div class="swatch-meta">预览不可用</div>`}
       </div>
       <div>
-        <div style="font-size:13px;font-weight:600;color:var(--label-2);margin-bottom:8px">输出信息</div>
+        <div style="font-size:13px;font-weight:600;color:var(--label-2);margin-bottom:8px">输出信息与色域诊断</div>
         <dl class="kv">
           <dt>输出模式</dt><dd>${esc(c.output_mode)}</dd>
           <dt>文件格式</dt><dd>${esc(c.file_format)}</dd>
           <dt>源 profile</dt><dd>${esc(c.source_profile)}</dd>
+          ${typeof gw.out_of_gamut_ratio === "number" ? `<dt>色域越界占比</dt><dd><span class="badge ${gw.out_of_gamut_ratio > 0.15 ? "badge-orange" : "badge-green"}">${oogPct}</span> <span class="swatch-meta">均 ΔE ${gw.mean_de} · P95 ${gw.p95_de}</span></dd>` : ""}
         </dl>
         <button class="btn" id="btn-download" style="margin-top:14px">${icon("download")}下载成品文件</button>
       </div>
@@ -470,6 +511,45 @@ function bindStage(view, isActive = () => true) {
       if (state.pdfx) downloadDataUri(state.pdfx.file_b64, state.pdfx.filename);
     });
   }
+  const impNup = view.querySelector("#sel-impose-nup");
+  if (impNup) impNup.addEventListener("change", () => { state.imposeNup = Number(impNup.value) || 4; });
+  const impSheet = view.querySelector("#sel-impose-sheet");
+  if (impSheet) impSheet.addEventListener("change", () => { state.imposeSheet = impSheet.value || "SRA3"; });
+  const impRep = view.querySelector("#chk-impose-repeat");
+  if (impRep) impRep.addEventListener("change", () => { state.imposeRepeat = impRep.checked; });
+  const impBtn = view.querySelector("#btn-impose");
+  if (impBtn) {
+    impBtn.addEventListener("click", async () => {
+      impBtn.disabled = true;
+      impBtn.innerHTML = `<span class="spinner"></span>拼版中…`;
+      try {
+        const rawBytes = state.file.raw ? await state.file.raw.arrayBuffer() : dataUrlToBytes(state.file.b64);
+        const res = await apiPostRaw("/api/files/impose", {
+          n_up: String(state.imposeNup),
+          sheet: state.imposeSheet,
+          repeat_single: state.imposeRepeat ? "1" : "0",
+          filename: state.file.name,
+        }, rawBytes);
+        if (!isActive()) return;
+        state.imposeResult = res;
+        renderStepper(view, isActive);
+        toast(`矢量拼版完成（${res.output_sheets} 大张）`, "ok");
+      } catch (e) {
+        if (e && e.name === "AbortError") return;
+        toast(e.message, "err");
+        if (impBtn.isConnected) {
+          impBtn.disabled = false;
+          impBtn.innerHTML = `${icon("stack")}生成矢量拼版 PDF`;
+        }
+      }
+    });
+  }
+  const impDl = view.querySelector("#btn-impose-dl");
+  if (impDl) {
+    impDl.addEventListener("click", () => {
+      if (state.imposeResult) downloadDataUri(state.imposeResult.file_b64, state.imposeResult.filename);
+    });
+  }
 
   // 阶段 2
   const sel = view.querySelector("#sel-process");
@@ -477,12 +557,14 @@ function bindStage(view, isActive = () => true) {
     sel.addEventListener("change", () => {
       state.processId = sel.value;
       state.converted = null;
+      state.showGamutMask = false;
       renderStepper(view, isActive);
     });
     view.querySelectorAll("#seg-intent button").forEach((b) => {
       b.addEventListener("click", () => {
         state.intent = b.dataset.v;
         state.converted = null;
+        state.showGamutMask = false;
         renderStepper(view, isActive);
       });
     });
@@ -491,6 +573,13 @@ function bindStage(view, isActive = () => true) {
   }
 
   // 阶段 3
+  const oogBtn = view.querySelector("#btn-toggle-oog");
+  if (oogBtn) {
+    oogBtn.addEventListener("click", () => {
+      state.showGamutMask = !state.showGamutMask;
+      renderStepper(view, isActive);
+    });
+  }
   const dl = view.querySelector("#btn-download");
   if (dl) {
     dl.addEventListener("click", () => {

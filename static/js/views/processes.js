@@ -755,6 +755,7 @@ function passportCard(p, latest) {
         ${archived ? `disabled aria-disabled="true" title="工艺已归档，恢复后才能生成或刷新护照"` : ""}>${icon("refresh")}生成 / 刷新</button>
       <a class="btn btn-secondary btn-sm" href="/api/processes/${encodeURIComponent(p.id)}/passport/${latest.version}/export?format=json" download>${icon("download")}JSON</a>
       <a class="btn btn-secondary btn-sm" href="/api/processes/${encodeURIComponent(p.id)}/passport/${latest.version}/export?format=md" download>${icon("download")}MD</a>
+      <a class="btn btn-secondary btn-sm" href="/api/processes/${encodeURIComponent(p.id)}/passport/${latest.version}/export?format=html" target="_blank" rel="noopener">${icon("doc")}HTML</a>
       <button class="btn btn-secondary btn-sm" data-pp="detail">查看详情</button>
     </div>
     <div class="passport-summary-row">
@@ -986,13 +987,15 @@ function signoffActions(latest, archived = false) {
   }
   if (state === "approved") {
     return `<button class="btn btn-sm" data-sg="lock">${icon("check")}锁定签样</button>
+      <button class="btn btn-secondary btn-sm" data-sg="package">${icon("download")}交付包 ZIP</button>
       <button class="btn btn-secondary btn-sm" data-sg="create">${icon("plus")}重新签样</button>`;
   }
   if (state === "rejected") {
     return `<button class="btn btn-sm" data-sg="submit">${icon("refresh")}重新提交</button>`;
   }
   if (state === "locked") {
-    return `<button class="btn btn-secondary btn-sm" data-sg="manifest">${icon("download")}交接清单</button>
+    return `<button class="btn btn-sm" data-sg="package">${icon("download")}交付包 ZIP</button>
+      <button class="btn btn-secondary btn-sm" data-sg="manifest">${icon("download")}交接清单</button>
       <button class="btn btn-secondary btn-sm" data-sg="create">${icon("plus")}重新签样</button>`;
   }
   return "";
@@ -1152,6 +1155,27 @@ async function downloadSignoffManifest(p) {
       `签样交接-${p.name}-${name}.json`,
     );
     toast("交接清单已生成", "ok");
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
+async function downloadSignoffPackage(p) {
+  try {
+    const resp = await fetch(`/api/signoffs/release-package?process_id=${encodeURIComponent(p.id)}`);
+    if (!resp.ok) {
+      let msg = `HTTP ${resp.status}`;
+      try {
+        const err = await resp.json();
+        msg = (err.detail && (err.detail.message || err.detail)) || msg;
+      } catch (_) {}
+      throw new Error(String(msg));
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    downloadDataUri(url, `delivery-${p.id}.zip`);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast("标准化交付包 ZIP 已下载", "ok");
   } catch (e) {
     toast(e.message, "err");
   }
@@ -1485,6 +1509,8 @@ function renderCompareResult(el, p, otherName, data) {
     <dl class="kv" style="margin-top:12px">
       <dt>xy 包络面积占比</dt>
       <dd>交集 / A = <b>${pct(data.area_inter_over_a)}</b> · 交集 / B = <b>${pct(data.area_inter_over_b)}</b></dd>
+      ${data.lab_overlap ? `<dt>3D Lab 精确体积交集</dt>
+      <dd>重合率（Jaccard）= <b>${pct(data.lab_overlap.overlap_ratio)}</b> · 交集 ${formatVolume(data.lab_overlap.intersection_volume)} / 并集 ${formatVolume(data.lab_overlap.union_volume)}（A ${formatVolume(data.lab_overlap.volume_a)} · B ${formatVolume(data.lab_overlap.volume_b)}）</dd>` : ""}
       <dt>采样点归属</dt>
       <dd>A 有 ${data.a_in_b.length}/${a.sampled} 点落入 B 包络 · B 有 ${data.b_in_a.length}/${b.sampled} 点落入 A 包络</dd>
       <dt>色域体积（Lab 包围盒）</dt>
@@ -1892,6 +1918,7 @@ export async function renderProcessDetail(view, params) {
           const action = btn.dataset.sg;
           if (action === "create") return openSignoffCreate(p, reload);
           if (action === "manifest") return downloadSignoffManifest(p);
+          if (action === "package") return downloadSignoffPackage(p);
           if (action === "delete") {
             const ok = await confirmDanger({
               title: "删除签样草稿？",

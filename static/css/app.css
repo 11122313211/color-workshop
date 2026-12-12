@@ -959,3 +959,45 @@ html[data-theme="dark"] .swatch { box-shadow: inset 0 0 0 1px rgba(255, 255, 255
   .skeleton, .toast, .modal, .modal-mask, .tool-pane.active, .disclosure.open .disclosure-body,
   .process-card, .btn { animation: none !important; transition: none !important; }
 }
+
+/* ---------- 打印排版（V0.13：工艺护照/报告/单据白底保色输出） ---------- */
+@page { size: A4; margin: 14mm; }
+@media print {
+  :root, [data-theme="dark"] {
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --fill: #f5f5f7;
+    --label: #111827;
+    --label-2: #374151;
+    --label-3: #6b7280;
+    --separator: #d1d5db;
+    --shadow-card: none;
+  }
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .sidebar, .tabbar, .toast-wrap, .modal-mask, .tool-seg, .btn, button,
+  .maintenance-toolbar, .dropzone { display: none !important; }
+  .app, .main, .view {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  .card, .step-card, .process-card, tr {
+    break-inside: avoid;
+    box-shadow: none !important;
+    border-color: #d1d5db !important;
+  }
+  thead { display: table-header-group; }
+  .swatch, .badge, .chip {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

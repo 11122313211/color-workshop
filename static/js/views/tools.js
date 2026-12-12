@@ -17,9 +17,11 @@ const TOOLS = [
   ["deltae", "ΔE 对比", "两组 Lab 颜色色差检测"],
   ["gamut", "色域对比", "CIE 1931 色度图"],
   ["convert", "色彩转换器", "常见色彩空间互转"],
+  ["spot", "专色 CxF 核验", "导入 ISO 17972 CxF3 / CSV 专色表，基于工艺 ICC 核验色域与光谱偏移"],
   ["icc", "ICC 体检 · HDR", "零依赖二进制解析、19 条结构校验、LUT 精度与 PQ/HLG 传输曲线"],
   ["display", "显示器", "校准档案与软打样门禁"],
   ["integrity", "数据维护", "完整性扫描、Dry Run 与修复"],
+  ["ops", "系统诊断 · 验真", "环境自检（Doctor）、数据快照备份与交付包 SHA-256 防篡改验真"],
 ];
 
 export async function renderToolsView(view, params = {}) {
@@ -82,9 +84,11 @@ export async function renderToolsView(view, params = {}) {
   buildDeltaE(view.querySelector("#tool-deltae"));
   buildGamut(view.querySelector("#tool-gamut"), ctx);
   buildConvert(view.querySelector("#tool-convert"));
+  buildSpotCxf(view.querySelector("#tool-spot"), ctx);
   buildIccInspector(view.querySelector("#tool-icc"), ctx);
   buildDisplay(view.querySelector("#tool-display"), ctx);
   buildIntegrity(view.querySelector("#tool-integrity"), ctx);
+  buildOpsDoctor(view.querySelector("#tool-ops"), ctx);
 }
 
 /* ---------- CMYK→LAB 正查 ---------- */
@@ -1176,4 +1180,190 @@ function buildIccInspector(box, ctx) {
       }
     });
   }
+}
+
+/* ---------- 专色 CxF3 / CSV 核验（V0.13 · P1-2） ---------- */
+function buildSpotCxf(box, ctx) {
+  if (!box) return;
+  if (!processes.length) {
+    box.innerHTML = emptyState({ iconName: "stack", title: "需要先创建工艺", desc: "专色色域核验依赖目标工艺 ICC，先到工艺库创建。" });
+    return;
+  }
+  box.innerHTML = `
+    <div class="field-row" style="align-items:flex-end">
+      <div class="field" style="flex:1; min-width:220px">
+        <label>目标工艺</label>
+        <select class="input" id="cxf-proc">
+          ${processes.map((p) => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.icc_meta?.device_space || "")}</option>`).join("")}
+        </select>
+      </div>
+      <div class="field" style="max-width:120px">
+        <label>ΔE₀₀ 容差</label>
+        <input class="input" id="cxf-tol" type="number" step="0.1" min="0.5" max="20" value="2.0">
+      </div>
+    </div>
+    <div class="field-row" style="margin-top:10px; align-items:flex-end">
+      <div class="field" style="flex:1; min-width:240px">
+        <label>上传专色色库文件（.cxf / .xml / .csv / .tsv）</label>
+        <input class="input" id="cxf-file" type="file" accept=".cxf,.xml,.csv,.tsv,.txt">
+      </div>
+      <button class="btn" id="cxf-run" type="button">${icon("target")}核验色域与分色值</button>
+    </div>
+    <p class="swatch-meta" style="margin-top:8px">支持 ISO 17972-1 CxF3（含 ColorCIELab 与 ReflectanceSpectrum 光谱）或 CSV（name,L,a,b）；含光谱时自动计算 D50/D65/A/F11 光源偏移。</p>
+    <div id="cxf-result" style="margin-top:14px"></div>
+  `;
+  const runBtn = box.querySelector("#cxf-run");
+  const out = box.querySelector("#cxf-result");
+  runBtn.addEventListener("click", async () => {
+    const file = box.querySelector("#cxf-file").files?.[0];
+    if (!file) return toast("请先选择 CxF3 或 CSV 专色文件", "warn");
+    const pid = box.querySelector("#cxf-proc").value;
+    const tol = parseFloat(box.querySelector("#cxf-tol").value) || 2.0;
+    runBtn.disabled = true;
+    out.innerHTML = `<div class="spinner"></div>`;
+    try {
+      const res = await apiPostRaw(
+        "/api/files/spot-check/cxf",
+        { process_id: pid, filename: file.name, tolerance: String(tol) },
+        new Uint8Array(await file.arrayBuffer()),
+        { signal: ctx.signal },
+      );
+      if (!ctx.isActive()) return;
+      const sum = res.summary || {};
+      const rows = (res.items || []).map((item) => {
+        const badgeCls = item.verdict === "verified" ? "badge-green" : item.verdict === "rejected" ? "badge-red" : "badge-orange";
+        const sw = item.target_lab ? `<span class="swatch swatch-sm" style="background:${labToHex(item.target_lab)}"></span>` : "";
+        const rec = item.recommended_recipe
+          ? Object.entries(item.recommended_recipe).map(([k, v]) => `${esc(k)}${Number(v).toFixed(0)}`).join(" ")
+          : "—";
+        const sp = item.spectral_preview
+          ? `<div class="swatch-meta">光谱偏移 max ΔE ${item.spectral_preview.max_shift_de}（${esc(item.spectral_preview.worst_illuminant)}）</div>`
+          : "";
+        return `<tr>
+          <td><div style="display:flex;align-items:center;gap:6px">${sw}<b>${esc(item.name)}</b></div><div class="swatch-meta">${esc(item.source || "")}</div></td>
+          <td>${item.target_lab ? item.target_lab.map((v) => Number(v).toFixed(1)).join(", ") : "—"}</td>
+          <td><span class="chip chip-mono">${rec}</span></td>
+          <td>${item.delta_e != null ? `<b>${Number(item.delta_e).toFixed(2)}</b>` : "—"}${sp}</td>
+          <td><span class="badge ${badgeCls}">${esc(item.risk || item.verdict)}</span></td>
+        </tr>`;
+      }).join("");
+      out.innerHTML = `
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+          <span class="badge ${res.verdict === "verified" ? "badge-green" : res.verdict === "rejected" ? "badge-red" : "badge-orange"}">${esc(res.verdict)}</span>
+          <span class="chip chip-mono">${esc(res.palette?.format || "")} · 共 ${sum.total ?? 0} 色</span>
+          <span class="swatch-meta">色域内 ${sum.in_gamut ?? 0} · 临界 ${sum.borderline ?? 0} · 超差 ${sum.out_of_gamut ?? 0}${sum.max_delta_e != null ? ` · 最大 ΔE₀₀ = ${sum.max_delta_e}` : ""}</span>
+        </div>
+        <div class="passport-version-wrap">
+          <table class="version-table">
+            <thead><tr><th>专色</th><th>目标 Lab</th><th>最优分色值</th><th>ΔE₀₀</th><th>结论</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>`;
+    } catch (e) {
+      if (e.name === "AbortError") return;
+      out.innerHTML = `<div class="issue issue-error">${icon("xmark")}<span>${esc(e.message)}</span></div>`;
+    } finally {
+      if (runBtn.isConnected) runBtn.disabled = false;
+    }
+  });
+}
+
+/* ---------- 系统自诊断（Doctor）、数据备份与交付包验真（V0.13） ---------- */
+function buildOpsDoctor(box, ctx) {
+  if (!box) return;
+  box.innerHTML = `
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+      <button class="btn btn-secondary btn-sm" id="ops-refresh" type="button">${icon("refresh")}重新自检</button>
+      <a class="btn btn-sm" href="/api/integrity/backup" download>${icon("download")}下载数据快照备份（ZIP）</a>
+    </div>
+    <div id="ops-doctor-body"><div class="spinner"></div></div>
+    <div class="card" style="margin-top:16px; padding:14px 16px">
+      <div class="card-title" style="font-size:14px">${icon("check")}交付包 / 备份包离线防篡改验真</div>
+      <p class="swatch-meta" style="margin-top:4px">上传标准化制版交付包（delivery-*.zip）或数据快照备份（backup-*.zip），逐文件核验 SHA-256 与路径安全。</p>
+      <div class="field-row" style="margin-top:10px; align-items:flex-end">
+        <div class="field" style="max-width:180px">
+          <label>归档类型</label>
+          <select class="input" id="ops-verify-kind">
+            <option value="package">签样交付包（delivery）</option>
+            <option value="backup">数据快照备份（backup）</option>
+          </select>
+        </div>
+        <div class="field" style="flex:1; min-width:220px">
+          <label>选择 ZIP 文件</label>
+          <input class="input" id="ops-verify-file" type="file" accept=".zip,application/zip">
+        </div>
+        <button class="btn btn-secondary" id="ops-verify-btn" type="button">${icon("search")}执行验真</button>
+      </div>
+      <div id="ops-verify-result" style="margin-top:12px"></div>
+    </div>
+  `;
+
+  const docBody = box.querySelector("#ops-doctor-body");
+  const refreshBtn = box.querySelector("#ops-refresh");
+
+  const loadDoctor = async () => {
+    refreshBtn.disabled = true;
+    docBody.innerHTML = `<div class="spinner"></div>`;
+    try {
+      const rep = await apiGet("/api/doctor", { signal: ctx.signal });
+      if (!ctx.isActive() || !box.isConnected) return;
+      const vBadge = rep.verdict === "PASS" ? "badge-green" : rep.verdict === "WARN" ? "badge-orange" : "badge-red";
+      const rows = (rep.checks || []).map((c) => {
+        const cls = c.status === "pass" ? "badge-green" : c.status === "warn" ? "badge-orange" : "badge-red";
+        return `<tr>
+          <td><span class="chip chip-mono">${esc(c.id)}</span></td>
+          <td><span class="badge ${cls}">${esc(String(c.status).toUpperCase())}</span></td>
+          <td>${esc(c.summary)}</td>
+        </tr>`;
+      }).join("");
+      docBody.innerHTML = `
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+          <span class="badge ${vBadge}">自检结论：${esc(rep.verdict)}</span>
+          <span class="chip chip-mono">v${esc(rep.version)}</span>
+          <span class="swatch-meta">数据目录：${esc(rep.config?.data_dir || "")}</span>
+        </div>
+        <div class="passport-version-wrap">
+          <table class="version-table">
+            <thead><tr><th>检查项</th><th>状态</th><th>摘要</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>`;
+    } catch (e) {
+      if (e.name === "AbortError") return;
+      docBody.innerHTML = `<div class="issue issue-error">${icon("xmark")}<span>${esc(e.message)}</span></div>`;
+    } finally {
+      if (refreshBtn.isConnected) refreshBtn.disabled = false;
+    }
+  };
+
+  refreshBtn.addEventListener("click", loadDoctor);
+  loadDoctor();
+
+  const vBtn = box.querySelector("#ops-verify-btn");
+  const vOut = box.querySelector("#ops-verify-result");
+  vBtn.addEventListener("click", async () => {
+    const file = box.querySelector("#ops-verify-file").files?.[0];
+    if (!file) return toast("请选择待验真的 ZIP 文件", "warn");
+    const kind = box.querySelector("#ops-verify-kind").value;
+    const url = kind === "backup" ? "/api/integrity/backup/verify" : "/api/signoffs/release-package/verify";
+    vBtn.disabled = true;
+    vOut.innerHTML = `<div class="spinner"></div>`;
+    try {
+      const res = await apiPostRaw(url, {}, new Uint8Array(await file.arrayBuffer()), { signal: ctx.signal });
+      if (!ctx.isActive()) return;
+      const errs = (res.errors || []).map((e) => `<div class="issue issue-error">${icon("xmark")}<span>${esc(e)}</span></div>`).join("");
+      const warns = (res.warnings || []).map((w) => `<div class="issue issue-warn">${icon("warn")}<span>${esc(w)}</span></div>`).join("");
+      vOut.innerHTML = `
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+          <span class="badge ${res.valid ? "badge-green" : "badge-red"}">${res.valid ? "验真通过（未被篡改）" : "验真失败"}</span>
+          <span class="chip chip-mono">已核验 ${res.checked_files ?? 0} 个文件</span>
+        </div>
+        ${errs || warns || `<div class="issue issue-info">${icon("check")}<span>清单 SHA-256、文件体积与路径安全全部通过。</span></div>`}`;
+    } catch (e) {
+      if (e.name === "AbortError") return;
+      vOut.innerHTML = `<div class="issue issue-error">${icon("xmark")}<span>${esc(e.message)}</span></div>`;
+    } finally {
+      if (vBtn.isConnected) vBtn.disabled = false;
+    }
+  });
 }

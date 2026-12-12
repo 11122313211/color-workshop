@@ -77,8 +77,9 @@ export function apiPost(path, body, options = {}) {
 
 /** POST 原始字节（query 参数携带元数据，Content-Type: application/octet-stream） */
 export function apiPostRaw(path, query, bytes, options = {}) {
-  const qs = new URLSearchParams(query);
-  return request(`${path}?${qs.toString()}`, {
+  const qs = new URLSearchParams(query || {}).toString();
+  const url = qs ? `${path}?${qs}` : path;
+  return request(url, {
     ...options,
     method: "POST",
     headers: { "Content-Type": "application/octet-stream", ...(options.headers || {}) },
