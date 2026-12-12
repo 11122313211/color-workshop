@@ -8,6 +8,19 @@
 
 ---
 
+## [0.13.0] - 2026-12-12
+
+### 新增（Added）
+- **工程化打包、统一 CLI 与运行时自诊断**：新增 PEP 621 `pyproject.toml` 与统一命令行入口 `color-workshop`（`app/cli.py`，支持 `serve` / `launch` / `doctor` / `audit` / `inspect-icc` / `backup` / `verify-backup` / `verify-package`）；抽离单一版本源 `app/version.py` 与集中配置 `app/config.py`；新增环境自诊断引擎 `app/services/doctor.py` 与 `GET /api/doctor`（核查 Python、核心/可选依赖、LittleCMS2、数据目录读写与磁盘空间、数据完整性摘要及可选外部印前 CLI 探测，零 AGPL 源码耦合）。
+- **跨进程文件锁、可观测性与数据灾备**：`JsonStore` 写路径升级为「进程内路径锁 + 跨平台跨进程文件锁（Windows `msvcrt.locking` / POSIX `fcntl.flock`，带线程重入防护）」，消除 Web 服务与 CLI 并发写踩踏；FastAPI 层新增 `X-Request-ID`、`X-Process-Time-Ms`、安全响应头与结构化 500 兜底；新增原子数据快照备份与防篡改验真 `app/services/backup.py`（`GET /api/integrity/backup`、`POST /api/integrity/backup/verify`，含 Zip Slip 路径穿越防护）。
+- **ISO 17972-1 CxF3 / CSV 专色光谱引擎（P1-2）**：新增零第三方 XML 依赖的 `app/services/cxf.py`（防 XXE/DOCTYPE 注入，支持 CxF3 `ColorCIELab` / `ReflectanceSpectrum` / `ColorCMYK` / `ColorRGB` 与 CSV/TSV），接入 `check_spot_colors` 与 `POST /api/files/spot-check/cxf`——含光谱的专色自动积分 D50 Lab 并计算 D50/D65/A/CIE F11 四光源偏移。
+- **3D Lab 精确半空间交色域重合与软打样越界掩图**：`compare_gamuts` 新增基于 `HalfspaceIntersection` + 切比雪夫内点（`scipy.optimize.linprog`）的精确 3D Lab 交集/并集体积与 Jaccard 重合率（单位立方体解析解 `0.125` 锁定）；`convert_image` 新增线程局部有界 LRU 变换缓存及真实 Lab 往返色差越界诊断（占比、均值/P95/最大 ΔE 与品红高亮越界掩图 `mask_b64`）。
+- **PDF 矢量色彩空间审计与纯矢量 N-up 拼版（P1-1）**：`_pdf_preflight` 扩展内容流矢量色彩操作符扫描（检出无位图纯矢量 `DeviceRGB` 及 `ExtGState` 透明度）；新增 `app/services/imposition.py` 与 `POST /api/files/impose`，基于 `pypdf` 坐标变换实现纯矢量 2/4/6/8/9/12/16 拼及单页多拼，自动绘制 CMYK 套准黑裁切线、套准十字标与 CMYK 控墨条，并联动 `verify_pdf_render` 验证非空白大版。
+- **离线可打印 HTML 护照与签样门禁标准化交付包（P2-1）**：`PassportStore.to_html` 与 `GET /api/processes/{pid}/passport/{version}/export?format=html` 输出自包含离线打印报告；新增 `app/services/delivery.py`、`GET /api/signoffs/release-package` 与 `POST /api/signoffs/release-package/verify`（严格受签样/ICC/护照/归档/渲染门禁保护，打包 XJDF 语义对齐 `manifest.json`、`CHECKSUMS.sha256`、`package_content_sha256`、ICC、护照、配方与校准数据，支持离线防篡改验真）。
+- **前端工程能力与跨平台 CI 升级**：新增全站 `@media print` 打印排版样式；工艺库接入 HTML 护照、交付包 ZIP 下载与 3D Lab 重合率；印前转换接入矢量色彩展示、软打样越界热图切换与纯矢量 N-up 拼版；工具箱新增「专色 CxF 核验」与「系统诊断 · 验真」面板；GitHub Actions 升级为 Ubuntu + Windows 双平台矩阵，覆盖包安装、CLI 自检、全量测试与精度基线门禁。
+
+---
+
 ## [0.12.0] - 2026-12-11
 
 ### 新增（Added）

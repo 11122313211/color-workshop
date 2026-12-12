@@ -53,9 +53,20 @@ def process_payload(response):
     return body
 
 # 0. 静态页与 API 健康
-r = client.get("/api/health")
+r = client.get("/api/health", headers={"X-Request-ID": "e2e-v13-check"})
 ok &= check("健康检查", r.status_code == 200 and r.json()["status"] == "ok", r.text[:80])
-ok &= check("版本号 v0.12.0", r.json().get("version") == "0.12.0")
+ok &= check("版本号 v0.13.0", r.json().get("version") == "0.13.0")
+ok &= check(
+    "V0.13 可观测性与安全头",
+    r.headers.get("X-Request-ID") == "e2e-v13-check"
+    and r.headers.get("X-Content-Type-Options") == "nosniff",
+)
+r_doc = client.get("/api/doctor")
+ok &= check(
+    "V0.13 环境自诊断 /api/doctor",
+    r_doc.status_code == 200 and r_doc.json().get("verdict") in ("PASS", "WARN"),
+    r_doc.text[:120],
+)
 r = client.get("/", follow_redirects=False)
 ok &= check("根路径重定向", r.status_code == 307 and r.headers["location"] == "/static/index.html")
 r = client.get("/static/index.html")
@@ -1037,6 +1048,98 @@ ok &= check(
     and r.json().get("dry_run") is True
     and client.get("/api/recipes", params={"process_id": pid}).json() == before_recipes,
     r.text[:160],
+)
+
+# 7.14 V0.13：CxF3 专色核验 + PDF N-up 拼版 + HTML 护照 + 交付包放行与验真 + 数据备份
+cxf_sample = b"""<?xml version="1.0" encoding="UTF-8"?>
+<CxF><Resources><ObjectCollection>
+  <Object Name="E2E Brand Red" Id="s1"><ColorValues><ColorCIELab><L>48</L><A>62</A><B>45</B></ColorCIELab></ColorValues></Object>
+</ObjectCollection></Resources></CxF>"""
+r = client.post(
+    "/api/files/spot-check/cxf",
+    params={"process_id": pid, "filename": "e2e.cxf", "tolerance": "2.5"},
+    content=cxf_sample,
+    headers={"Content-Type": "application/xml"},
+)
+ok &= check(
+    "V0.13 CxF3 专色色域核验",
+    r.status_code == 200 and r.json().get("summary", {}).get("total") == 1,
+    r.text[:120],
+)
+
+from pypdf import PdfWriter
+from pypdf.generic import ArrayObject, DecodedStreamObject, FloatObject, NameObject
+
+_w = PdfWriter()
+for _i in range(4):
+    _pg = _w.add_blank_page(width=297.6, height=419.5)
+    _pg[NameObject("/TrimBox")] = ArrayObject([FloatObject(0), FloatObject(0), FloatObject(297.6), FloatObject(419.5)])
+    _st = DecodedStreamObject()
+    _st.set_data(b"0.8 0.2 0.1 0 k 20 20 200 300 re f\n")
+    _pg[NameObject("/Contents")] = _w._add_object(_st)
+_pbuf = io.BytesIO()
+_w.write(_pbuf)
+r = client.post(
+    "/api/files/impose",
+    params={"n_up": 4, "sheet": "SRA3", "filename": "e2e.pdf"},
+    content=_pbuf.getvalue(),
+    headers={"Content-Type": "application/pdf"},
+)
+ok &= check(
+    "V0.13 纯矢量 4-up 拼版",
+    r.status_code == 200 and r.json().get("output_sheets") == 1,
+    r.text[:120],
+)
+
+r_html = client.get(f"/api/processes/{pid}/passport/1/export", params={"format": "html"})
+ok &= check(
+    "V0.13 离线可打印 HTML 工艺护照",
+    r_html.status_code == 200 and "@media print" in r_html.text,
+)
+
+# 创建一个与最新护照一致的签样以测试交付包放行与离线验真
+r_sg13 = client.post(
+    "/api/signoffs",
+    json={
+        "process_id": pid,
+        "title": "V0.13 交付包签样",
+        "job_no": "E2E-DELIVERY-01",
+        "created_by": "e2e",
+        "evidence": {"file_name": "e2e.pdf"},
+    },
+)
+sg13 = r_sg13.json() if r_sg13.status_code == 200 else {}
+if sg13.get("id"):
+    client.post(f"/api/signoffs/{sg13['id']}/submit", json={"actor": "e2e"})
+    client.post(f"/api/signoffs/{sg13['id']}/approve", json={"actor": "qa", "note": "ok"})
+    client.post(f"/api/signoffs/{sg13['id']}/lock", json={"actor": "qa"})
+r_pkg = client.get("/api/signoffs/release-package", params={"process_id": pid})
+ok &= check(
+    "V0.13 签样门禁交付包 ZIP 下载",
+    r_pkg.status_code == 200 and r_pkg.headers.get("content-type", "").startswith("application/zip"),
+    f"bytes={len(r_pkg.content)}",
+)
+if r_pkg.status_code == 200:
+    r_vp = client.post(
+        "/api/signoffs/release-package/verify",
+        content=r_pkg.content,
+        headers={"Content-Type": "application/zip"},
+    )
+    ok &= check(
+        "V0.13 交付包防篡改离线验真",
+        r_vp.status_code == 200 and r_vp.json().get("valid") is True,
+        r_vp.text[:120],
+    )
+
+r_bak = client.get("/api/integrity/backup")
+ok &= check(
+    "V0.13 数据快照备份与验真",
+    r_bak.status_code == 200
+    and client.post(
+        "/api/integrity/backup/verify",
+        content=r_bak.content,
+        headers={"Content-Type": "application/zip"},
+    ).json().get("valid") is True,
 )
 
 # 8. 清理：主工艺也必须先归档再永久清理
