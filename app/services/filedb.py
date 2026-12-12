@@ -1,10 +1,9 @@
 """极简 JSON 落盘存储：data/ 目录下的注册表持久化。
 
-MVP 阶段替代内存存储，保证工艺库、配方记录等服务重启后不丢数据；
-后续可整体替换为 PostgreSQL，接口语义与 CRUD 对齐。
-
 并发与健壮性保障：
-- 按规范化路径共享进程内 RLock，不同 JsonStore 实例指向同一文件时仍强互斥；
+- 进程内按规范化路径共享 RLock，不同 JsonStore 实例指向同一文件时强互斥；
+- 跨进程写操作使用同目录协作文件锁（Windows ``msvcrt.locking`` / POSIX ``fcntl.flock``），
+  防止 Web 服务与 CLI（如 ``audit_data.py`` / ``backup``）并发写入踩踏，并带线程重入计数防自锁；
 - 写入使用同目录唯一临时文件 + fsync + Windows 退避重试 os.replace，避免固定 .tmp 踩踏；
 - 仅在 JSON 语法损坏或顶层非 dict 时隔离备份；瞬态 OSError 重试后抛出，绝不误清健康主库；
 - 强制 allow_nan=False，杜绝 NaN/Infinity 毒丸数据落盘；
@@ -14,6 +13,7 @@ MVP 阶段替代内存存储，保证工艺库、配方记录等服务重启后�
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import os
@@ -23,7 +23,12 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Iterable, TypeVar
+from typing import Any, Callable, Iterable, Iterator, TypeVar
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 T = TypeVar("T")
 
@@ -34,11 +39,13 @@ DELETE_KEY = object()
 _LOCKS_GUARD = threading.Lock()
 _PATH_LOCKS: dict[Path, threading.RLock] = {}
 _READ_CACHE: dict[Path, tuple[int, int, dict[str, Any]]] = {}
+_PROCESS_LOCK_TLS = threading.local()
 
 # 全局跨表维护锁：用于保护工艺创建/替换 ICC、永久删除与完整性修复之间的跨文件一致性
 MAINTENANCE_LOCK = threading.RLock()
 
 _WIN_RETRY_DELAYS = (0.005, 0.015, 0.04, 0.08)
+_FILE_LOCK_TIMEOUT_S = 10.0
 
 
 def _lock_for(path: Path) -> threading.RLock:
@@ -49,6 +56,88 @@ def _lock_for(path: Path) -> threading.RLock:
             lock = threading.RLock()
             _PATH_LOCKS[resolved] = lock
         return lock
+
+
+def _held_file_locks() -> dict[Path, int]:
+    held = getattr(_PROCESS_LOCK_TLS, "held", None)
+    if held is None:
+        held = {}
+        _PROCESS_LOCK_TLS.held = held
+    return held
+
+
+@contextlib.contextmanager
+def interprocess_file_lock(
+    target_path: Path,
+    timeout: float = _FILE_LOCK_TIMEOUT_S,
+) -> Iterator[None]:
+    """跨平台跨进程排他协作文件锁（仅用于写路径，避免只读 dry-run 产生文件副作用）。
+
+    同线程嵌套重入通过线程局部计数放行，避免 Windows ``msvcrt.locking`` 同进程自锁。
+    """
+    resolved = Path(target_path).resolve()
+    lock_path = resolved.with_name(f".{resolved.name}.lock")
+    held = _held_file_locks()
+    depth = held.get(lock_path, 0)
+    if depth > 0:
+        held[lock_path] = depth + 1
+        try:
+            yield
+        finally:
+            held[lock_path] -= 1
+            if held[lock_path] <= 0:
+                held.pop(lock_path, None)
+        return
+
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    acquired = False
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    sleep_s = 0.005
+    try:
+        if os.name == "nt":
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"0")
+            while True:
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    acquired = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"等待跨进程文件锁超时: {lock_path}") from None
+                    time.sleep(sleep_s)
+                    sleep_s = min(0.05, sleep_s * 1.5)
+        else:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = True
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"等待跨进程文件锁超时: {lock_path}") from None
+                    time.sleep(sleep_s)
+                    sleep_s = min(0.05, sleep_s * 1.5)
+
+        held[lock_path] = 1
+        yield
+    finally:
+        held.pop(lock_path, None)
+        if acquired:
+            try:
+                if os.name == "nt":
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def _read_text_with_retry(path: Path) -> str:
@@ -85,12 +174,18 @@ def _replace_with_retry(src: Path, dst: Path) -> None:
 
 
 class JsonStore:
-    """单文件 JSON 键值存储（原子写入，跨实例路径级线程安全，带 mtime 缓存）。"""
+    """单文件 JSON 键值存储（原子写入，进程内+跨进程双层互斥，带 mtime 缓存）。"""
 
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
         self._resolved = self._path.resolve()
         self._lock = _lock_for(self._path)
+
+    @contextlib.contextmanager
+    def _write_guard(self) -> Iterator[None]:
+        with self._lock:
+            with interprocess_file_lock(self._resolved):
+                yield
 
     def _load_unlocked(self) -> dict[str, Any]:
         try:
@@ -189,7 +284,7 @@ class JsonStore:
             return self._load_unlocked().get(key)
 
     def put(self, key: str, value: Any) -> None:
-        with self._lock:
+        with self._write_guard():
             data = self._load_unlocked()
             data[key] = value
             self._flush_unlocked(data)
@@ -197,13 +292,13 @@ class JsonStore:
     def put_many(self, items: dict[str, Any]) -> None:
         if not items:
             return
-        with self._lock:
+        with self._write_guard():
             data = self._load_unlocked()
             data.update(items)
             self._flush_unlocked(data)
 
     def delete(self, key: str) -> bool:
-        with self._lock:
+        with self._write_guard():
             data = self._load_unlocked()
             if key not in data:
                 return False
@@ -215,7 +310,7 @@ class JsonStore:
         key_list = list(keys)
         if not key_list:
             return 0
-        with self._lock:
+        with self._write_guard():
             data = self._load_unlocked()
             removed = 0
             for key in key_list:
@@ -227,8 +322,8 @@ class JsonStore:
             return removed
 
     def update(self, fn: Callable[[dict[str, Any]], T]) -> T:
-        """在路径锁内原子执行全表读-改-写。"""
-        with self._lock:
+        """在进程内与跨进程双锁内原子执行全表读-改-写。"""
+        with self._write_guard():
             data = self._load_unlocked()
             before = json.dumps(data, ensure_ascii=False, sort_keys=True)
             result = fn(data)
@@ -238,8 +333,8 @@ class JsonStore:
             return result
 
     def mutate_key(self, key: str, fn: Callable[[Any | None], Any]) -> Any:
-        """在路径锁内原子执行单键读-改-写（回调返回 DELETE_KEY 则删除该键）。"""
-        with self._lock:
+        """在进程内与跨进程双锁内原子执行单键读-改-写（回调返回 DELETE_KEY 则删除该键）。"""
+        with self._write_guard():
             data = self._load_unlocked()
             current = data.get(key)
             updated = fn(current)

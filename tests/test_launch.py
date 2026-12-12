@@ -11,6 +11,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+from app.version import __version__
 from scripts import launch
 
 
@@ -99,7 +100,7 @@ def test_check_health_verifies_product_identity(monkeypatch):
     assert launch.check_health("http://127.0.0.1:50000") is None
 
     # 匹配色彩工坊 product 标识才放行
-    expected = {"status": "ok", "product": "色彩工坊 · 数值优化与光谱证据", "version": "0.12.0"}
+    expected = {"status": "ok", "product": "色彩工坊 · 数值优化与光谱证据", "version": __version__}
     monkeypatch.setattr(launch, "_no_proxy_opener", lambda: _FakeOpener(expected))
     assert launch.check_health("http://127.0.0.1:50000") == expected
 

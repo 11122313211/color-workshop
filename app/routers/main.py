@@ -264,7 +264,7 @@ def run_workflow(device_id: str, type: str = "calibration"):
 
 
 # ---------------------------------------------------------------------------
-# 系统
+# 系统与环境自诊断
 # ---------------------------------------------------------------------------
 
 router_system = APIRouter(prefix="/api", tags=["system"])
@@ -272,7 +272,17 @@ router_system = APIRouter(prefix="/api", tags=["system"])
 
 @router_system.get("/health")
 def health():
-    return {"status": "ok", "product": "色彩工坊 · 数值优化与光谱证据", "version": "0.12.0"}
+    from ..version import PRODUCT_NAME, __version__
+
+    return {"status": "ok", "product": PRODUCT_NAME, "version": __version__}
+
+
+@router_system.get("/doctor")
+def doctor():
+    """工程环境自诊断（依赖/LittleCMS2/数据目录权限与磁盘/完整性摘要/可选外部工具）。"""
+    from ..services.doctor import collect_doctor_report
+
+    return collect_doctor_report()
 
 
 @router_system.get("/spaces")

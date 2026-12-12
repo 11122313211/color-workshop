@@ -19,6 +19,10 @@ venv/
 .DS_Store
 Thumbs.db
 
-# 依赖备份
+# 依赖备份与构建产物
 *.corrupt-*
 *.tmp
+*.lock
+*.egg-info/
+dist/
+build/

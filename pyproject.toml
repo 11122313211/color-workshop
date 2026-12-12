@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "color-workshop"
+dynamic = ["version"]
+description = "面向印前工程的色彩数值优化与光谱证据闭环平台"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.12"
+keywords = ["color-management", "icc", "prepress", "cmyk", "ciede2000", "cgats", "cxf", "pdfx"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Manufacturing",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Multimedia :: Graphics",
+    "Topic :: Printing",
+]
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.0",
+    "pillow>=10.4.0",
+    "numpy>=1.26.0",
+    "colour-science>=0.4.4",
+    "coloraide>=3.0.0",
+    "pydantic>=2.7.0",
+    "scipy>=1.13.0",
+    "pypdf>=5.0.0",
+    "pypdfium2>=4.30.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "httpx>=0.27.0",
+]
+
+[project.scripts]
+color-workshop = "app.cli:main"
+
+[project.urls]
+Repository = "https://github.com/11122313211/color-workshop"
+
+[tool.setuptools.dynamic]
+version = { attr = "app.version.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["app*", "scripts*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = [
+    "precision: 精度基线回归门禁（算法重构/依赖升级前后必跑）",
+    "slow: 慢速性能基准（常规运行默认不纳入）",
+    "api: API 层集成测试（FastAPI TestClient）",
+]
