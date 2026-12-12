@@ -15,9 +15,17 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
+import asyncio
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import Response
 
 from ..models.schemas import SignoffActionRequest, SignoffCreateRequest
+from ..services.delivery import (
+    MAX_DELIVERY_VERIFY_BYTES,
+    build_release_package,
+    verify_release_package,
+)
 from ..services.evaluations import EvaluationStore
 from ..services.lifecycle import archived_detail, is_archived
 from ..services.measurements import MeasurementStore
@@ -28,7 +36,7 @@ from ..services.signoffs import (
     SignoffStore,
     summary,
 )
-from ._http import key_error_msg
+from ._http import content_disposition, key_error_msg, read_body_limited
 
 router = APIRouter(prefix="/api/signoffs", tags=["signoffs"])
 
@@ -193,6 +201,47 @@ def release_manifest(process_id: str = Query(..., description="工艺 id")):
         return SignoffStore().release_manifest(proc)
     except PermissionError as e:
         raise HTTPException(409, str(e)) from e
+
+
+@router.get("/release-package")
+async def release_package(
+    process_id: str = Query(..., description="工艺 id"),
+    include_testform: bool = Query(False, description="是否附带 A4 双点测控样张预览"),
+):
+    """下载受签样门禁保护的标准化印前交付包（ZIP + XJDF 意图清单 + CHECKSUMS.sha256）。"""
+    proc = _process_or_404(process_id)
+    if is_archived(proc):
+        raise HTTPException(409, detail=archived_detail())
+    try:
+        zip_bytes, manifest = await asyncio.to_thread(
+            build_release_package,
+            proc,
+            include_testform=include_testform,
+        )
+    except PermissionError as e:
+        raise HTTPException(409, str(e)) from e
+    except FileNotFoundError as e:
+        raise HTTPException(409, detail={"code": "MISSING_ICC", "message": str(e)}) from e
+    signoff_id = (manifest.get("signoff") or {}).get("id") or "release"
+    filename = f"delivery-{process_id}-{signoff_id}.zip"
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": content_disposition(filename, fallback=filename)},
+    )
+
+
+@router.post("/release-package/verify")
+async def verify_package_endpoint(request: Request):
+    """离线验真上传的标准化交付包 ZIP（防篡改、SHA-256 与路径安全核查）。"""
+    raw = await read_body_limited(
+        request,
+        MAX_DELIVERY_VERIFY_BYTES,
+        too_large_detail="交付包过大（>120MB）",
+    )
+    if not raw:
+        raise HTTPException(400, "缺少交付包 ZIP 内容")
+    return await asyncio.to_thread(verify_release_package, raw)
 
 
 @router.get("/{signoff_id}")

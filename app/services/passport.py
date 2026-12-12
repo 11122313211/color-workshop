@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import math
 import threading
@@ -606,4 +607,130 @@ class PassportStore:
     @staticmethod
     def to_json(exposed: dict) -> str:
         return json.dumps(exposed, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def to_html(exposed: dict) -> str:
+        """离线可打印单文件 HTML 工艺护照（自包含样式与 @media print 排版，零外部依赖）。"""
+        esc = html.escape
+        process = exposed.get("process") or {}
+        evidence = exposed.get("evidence") or {}
+        icc = evidence.get("icc") or {}
+        comp = evidence.get("compensation") or {}
+        cal = evidence.get("calibration") or {}
+        meas = evidence.get("measurements") or {}
+        recipes = evidence.get("recipes") or {}
+        spectral = evidence.get("spectral") or {}
+        status = str(exposed.get("status") or "incomplete")
+        status_label = str(exposed.get("status_label") or status)
+
+        badge_colors = {
+            "valid": ("#065f46", "#d1fae5"),
+            "incomplete": ("#92400e", "#fef3c7"),
+            "stale": ("#9a3412", "#ffedd5"),
+            "invalid": ("#991b1b", "#fee2e2"),
+        }
+        fg, bg = badge_colors.get(status, ("#374151", "#f3f4f6"))
+
+        reasons_html = ""
+        reasons = exposed.get("status_reasons") or []
+        if reasons:
+            items = "".join(
+                f"<li>{esc(str(r.get('message', '')))}</li>" for r in reasons
+            )
+            reasons_html = f"<section class='card'><h2>状态判定依据</h2><ul>{items}</ul></section>"
+
+        warnings_html = ""
+        warnings = exposed.get("warnings") or []
+        if warnings:
+            items = "".join(
+                f"<li><strong>[{esc(str(w.get('level', 'warning')))}]</strong> {esc(str(w.get('message', '')))}</li>"
+                for w in warnings
+            )
+            warnings_html = f"<section class='card'><h2>核查警告（{len(warnings)}）</h2><ul>{items}</ul></section>"
+
+        pass_rate = recipes.get("pass_rate")
+        pass_rate_str = f"{float(pass_rate) * 100:.1f}%" if isinstance(pass_rate, (int, float)) else "—"
+        mean_de = recipes.get("mean_de")
+        mean_de_str = f"{float(mean_de):.2f}" if isinstance(mean_de, (int, float)) else "—"
+
+        title = f"工艺护照 · {process.get('name', '未命名工艺')} · v{exposed.get('version', 1)}"
+        return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{esc(title)}</title>
+<style>
+  @page {{ size: A4; margin: 14mm; }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: #111827; background: #f8fafc; margin: 0; padding: 24px; line-height: 1.55;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }}
+  .page {{ max-width: 820px; margin: 0 auto; background: #fff; padding: 28px 32px; border-radius: 12px; border: 1px solid #e5e7eb; }}
+  .head {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-bottom: 2px solid #111827; padding-bottom: 14px; margin-bottom: 18px; }}
+  h1 {{ margin: 0 0 6px; font-size: 22px; }}
+  h2 {{ margin: 0 0 10px; font-size: 15px; border-left: 3px solid #2563eb; padding-left: 8px; }}
+  .sub {{ color: #4b5563; font-size: 13px; }}
+  .badge {{ display: inline-block; padding: 4px 10px; border-radius: 999px; font-weight: 600; font-size: 12px; color: {fg}; background: {bg}; }}
+  .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; word-break: break-all; background: #f3f4f6; padding: 2px 6px; border-radius: 4px; }}
+  .card {{ margin-top: 16px; padding: 14px 16px; border: 1px solid #e5e7eb; border-radius: 8px; break-inside: avoid; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+  th, td {{ text-align: left; padding: 7px 10px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }}
+  th {{ background: #f9fafb; font-weight: 600; width: 32%; }}
+  ul {{ margin: 6px 0 0; padding-left: 20px; font-size: 13px; }}
+  .note {{ margin-top: 18px; padding: 10px 12px; background: #f9fafb; border-left: 3px solid #6b7280; font-size: 12px; color: #4b5563; }}
+  .no-print {{ margin-bottom: 14px; text-align: right; }}
+  .btn {{ background: #111827; color: #fff; border: 0; padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; }}
+  @media print {{
+    body {{ background: #fff; padding: 0; }}
+    .page {{ border: 0; border-radius: 0; padding: 0; max-width: none; }}
+    .no-print {{ display: none !important; }}
+  }}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="no-print"><button class="btn" onclick="window.print()">打印 / 另存为 PDF</button></div>
+  <header class="head">
+    <div>
+      <h1>工艺护照 · {esc(str(process.get('name', '未命名工艺')))}</h1>
+      <div class="sub">版本 v{esc(str(exposed.get('version', '')))} · 生成时间 {esc(str(exposed.get('generated_at', '')))} · 工艺 ID <span class="mono">{esc(str(exposed.get('process_id', '')))}</span></div>
+    </div>
+    <span class="badge">{esc(status_label)}（{esc(status)}）</span>
+  </header>
+
+  <section class="card">
+    <h2>不可变指纹与工艺身份</h2>
+    <table>
+      <tr><th>护照 SHA-256 指纹</th><td><span class="mono">{esc(str(exposed.get('passport_hash', '')))}</span></td></tr>
+      <tr><th>工艺 ICC 指纹</th><td><span class="mono">{esc(str(icc.get('sha256', '') or '缺失'))}</span>（{esc(str(icc.get('device_space', '') or '—'))} / {esc(str(icc.get('description', '') or '—'))}）</td></tr>
+      <tr><th>承印物 / 油墨</th><td>{esc(str(process.get('paper', '') or '—'))} / {esc(str(process.get('ink', '') or '—'))}</td></tr>
+      <tr><th>ISO 13655 测量条件</th><td>{esc(str(process.get('measurement_condition', '') or '未登记'))}</td></tr>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>证据覆盖摘要</h2>
+    <table>
+      <tr><th>工艺补偿模型</th><td>样本数 n={esc(str(comp.get('n', 0)))} · 匹配当前 ICC：{'是' if comp.get('matches_current_icc') else '否'}</td></tr>
+      <tr><th>印刷校准轮次</th><td>{esc(str(cal.get('rounds', 0)))} 轮（最新结论：{esc(str(cal.get('latest_overall', 'n/a')))}）</td></tr>
+      <tr><th>可信测量记录</th><td>{esc(str(meas.get('verified_records', 0)))} 条 verified / 共 {esc(str(meas.get('sessions', 0)))} 个测量会话</td></tr>
+      <tr><th>配方分色值历史</th><td>共 {esc(str(recipes.get('total', 0)))} 条 · 达标率 {esc(pass_rate_str)} · 平均 ΔE₀₀ {esc(mean_de_str)}</td></tr>
+      <tr><th>光谱与同色异谱</th><td>光谱色块 {esc(str(spectral.get('spectral_patches', 0)))} 块 · 可比会话 {esc(str(spectral.get('comparable_sessions', 0)))} · 最高风险 {esc(str(spectral.get('max_risk_label') or spectral.get('max_risk') or '—'))}</td></tr>
+    </table>
+  </section>
+
+  {reasons_html}
+  {warnings_html}
+
+  <div class="note">
+    口径声明：{esc(DISCLAIMER)}。本文件为色彩工坊生成的离线自包含工艺证据快照，不等同商业 PDF/X RIP 认证或法律电子签章。
+  </div>
+</div>
+</body>
+</html>
+"""
+
 

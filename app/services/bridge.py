@@ -324,17 +324,53 @@ def check_spot_colors(
 
         is_metallic = bool(_METALLIC_SPOT_RE.search(name))
 
-        # 2. 解析目标 Lab（优先级：显式 Lab → 工程参考色表 → 显式 CMYK → 显式 RGB/Hex）
+        # 2. 解析目标 Lab（优先级：光谱积分/显式 Lab → 工程参考色表 → 显式 CMYK → 显式 RGB/Hex）
         target_lab: list[float] | None = None
         source = "unknown"
+        spectral_preview: dict[str, Any] | None = None
+
+        raw_spectral = spec.get("spectral")
+        if isinstance(raw_spectral, dict) and len(raw_spectral) >= 4:
+            try:
+                from .cgats import integrate_lab
+                from .spectral import DEFAULT_CONDITIONS, normalize_spectral
+
+                norm_sp = normalize_spectral(raw_spectral)
+                cond_labs = {
+                    cond: [round(float(v), 2) for v in integrate_lab(norm_sp, cond, "2")]
+                    for cond in DEFAULT_CONDITIONS
+                }
+                d50_lab = cond_labs["D50"]
+                from ..algorithms.core import delta_e as _calc_de
+
+                shifts = {
+                    cond: round(float(_calc_de(d50_lab, lab_val, "cie2000")), 2)
+                    for cond, lab_val in cond_labs.items()
+                    if cond != "D50"
+                }
+                worst_cond = max(shifts, key=shifts.get) if shifts else "D50"
+                max_shift = shifts.get(worst_cond, 0.0)
+                spectral_preview = {
+                    "wavelengths": len(norm_sp),
+                    "range_nm": [min(norm_sp), max(norm_sp)],
+                    "labs": cond_labs,
+                    "illuminant_shift_vs_d50": shifts,
+                    "max_shift_de": max_shift,
+                    "worst_illuminant": worst_cond,
+                }
+                if spec.get("lab_from_spectral") or spec.get("lab") is None:
+                    target_lab = list(d50_lab)
+                    source = "spectral_d50"
+            except Exception:  # noqa: BLE001 —— 异常光谱不阻断其余色值解析
+                spectral_preview = None
 
         raw_lab = spec.get("lab")
-        if isinstance(raw_lab, (list, tuple)) and len(raw_lab) == 3:
+        if target_lab is None and isinstance(raw_lab, (list, tuple)) and len(raw_lab) == 3:
             try:
                 vals = [float(v) for v in raw_lab]
                 if all(math.isfinite(v) for v in vals):
                     target_lab = vals
-                    source = "explicit_lab"
+                    source = "cxf_lab" if spec.get("cxf_id") else "explicit_lab"
             except (TypeError, ValueError):
                 target_lab = None
 
@@ -454,6 +490,7 @@ def check_spot_colors(
             "risk": risk,
             "verdict": verdict,
             "message": msg,
+            **({"spectral_preview": spectral_preview} if spectral_preview else {}),
         })
 
     if out_of_gamut_count > 0:

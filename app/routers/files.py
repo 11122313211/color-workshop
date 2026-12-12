@@ -20,7 +20,9 @@ from ..services.bridge import (
     consume_printguard_report,
     evaluate_passport_gate,
 )
+from ..services.cxf import CxfParseError, MAX_CXF_BYTES, parse_spot_palette
 from ..services.files import convert_image, preflight
+from ..services.imposition import ImpositionError, impose_pdf
 from ..services.lifecycle import archived_detail, is_archived
 from ..services.pdfx import MAX_PDF_BYTES, PdfxError, package_pdfx
 from ..services.processes import ProcessStore
@@ -205,6 +207,53 @@ def run_spot_check(req: SpotCheckRequest):
     return SpotCheckResponse(**result)
 
 
+@router.post("/spot-check/cxf")
+async def run_spot_check_cxf(
+    request: Request,
+    process_id: str = Query(..., description="目标工艺 id"),
+    filename: str = Query("", description="上传文件名（.cxf / .xml / .csv / .tsv）"),
+    tolerance: float = Query(2.0, gt=0.0, le=20.0, description="色域内判定 ΔE₀₀ 容差"),
+):
+    """导入 ISO 17972-1 CxF3 XML 或 CSV 专色表并逐项执行工艺 ICC 色域与光谱光源偏移核验。"""
+    proc = _processes.get(process_id)
+    if not proc:
+        raise HTTPException(404, "工艺不存在，请先在工艺库中创建")
+    _ensure_active(proc)
+    raw = await read_body_limited(
+        request,
+        MAX_CXF_BYTES,
+        too_large_detail=f"专色文件过大（>{MAX_CXF_BYTES // 1024 // 1024}MB）",
+    )
+    if not raw:
+        raise HTTPException(400, "缺少 CxF / CSV 文件内容")
+    proc = _processes.get(process_id)
+    if not proc:
+        raise HTTPException(404, "工艺不存在，请先在工艺库中创建")
+    _ensure_active(proc)
+    icc_bytes = read_icc_or_409(_processes, process_id)
+    try:
+        parsed = await asyncio.to_thread(parse_spot_palette, raw, filename)
+    except CxfParseError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    result = await asyncio.to_thread(
+        check_spot_colors,
+        proc,
+        icc_bytes,
+        parsed["spots"],
+        tolerance=tolerance,
+    )
+    return {
+        **result,
+        "palette": {
+            "format": parsed["format"],
+            "filename": parsed["filename"],
+            "count": parsed["count"],
+            "warnings": parsed["warnings"],
+            "specifications": parsed["specifications"],
+        },
+    }
+
+
 @router.post("/convert", response_model=FileConvertResponse)
 def run_convert(req: FileConvertRequest):
     proc = _processes.get(req.process_id)
@@ -291,3 +340,48 @@ async def make_pdfx(
     except PdfxError as e:
         raise HTTPException(422, str(e)) from e
     return FilePdfxResponse(**result)
+
+
+@router.post("/impose")
+async def impose_pdf_endpoint(
+    request: Request,
+    n_up: int = Query(4, ge=2, le=16, description="每大张拼版页数（2/4/6/8/9/12/16）"),
+    sheet: str = Query("SRA3", description="大纸规格：SRA3 / A3 / A4 / B3 / SRA4 / custom"),
+    landscape: bool = Query(True, description="横版大纸（默认 true）"),
+    sheet_width_mm: float | None = Query(None, ge=50.0, le=2000.0, description="custom 宽 mm"),
+    sheet_height_mm: float | None = Query(None, ge=50.0, le=2000.0, description="custom 高 mm"),
+    gutter_mm: float = Query(4.0, ge=0.0, le=50.0, description="页间沟槽 mm"),
+    margin_mm: float = Query(12.0, ge=4.0, le=60.0, description="大纸外边距 mm"),
+    crop_marks: bool = Query(True, description="绘制四角裁切线"),
+    registration_marks: bool = Query(True, description="绘制套准十字标"),
+    color_bar: bool = Query(True, description="绘制 CMYK 测控条"),
+    repeat_single: bool = Query(False, description="单页 PDF 时按网格重复多拼（名片/标签）"),
+    filename: str = Query("", description="源文件名"),
+):
+    """纯矢量 PDF N-up 拼版（裁切线 + 套准标 + CMYK 测控条 + 渲染验证）。"""
+    data = await read_body_limited(
+        request,
+        MAX_PDF_BYTES,
+        too_large_detail=f"PDF 过大（>{MAX_PDF_BYTES // 1024 // 1024}MB）",
+    )
+    if not data:
+        raise HTTPException(400, "缺少 PDF 文件内容（raw bytes body）")
+    try:
+        return await asyncio.to_thread(
+            impose_pdf,
+            data,
+            n_up=n_up,
+            sheet=sheet,
+            landscape=landscape,
+            sheet_width_mm=sheet_width_mm,
+            sheet_height_mm=sheet_height_mm,
+            gutter_mm=gutter_mm,
+            margin_mm=margin_mm,
+            crop_marks=crop_marks,
+            registration_marks=registration_marks,
+            color_bar=color_bar,
+            repeat_single=repeat_single,
+            filename=filename,
+        )
+    except ImpositionError as exc:
+        raise HTTPException(422, str(exc)) from exc

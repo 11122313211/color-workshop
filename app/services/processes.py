@@ -550,14 +550,17 @@ def sample_process_gamut(process: dict, levels: int = 6, intent: str = "relative
     # 表面网格：Lab 空间凸包包络三角索引（scipy Qhull；GRAY 等低维色域无表面）。
     # V0.5 再考虑非凸等值面（voxel 边界提取）。
     surface = None
+    volume_lab_hull = 0.0
     if channels >= 3 and len(lab) >= 4:
         try:
             from scipy.spatial import ConvexHull
 
             ch = ConvexHull(lab)
             surface = {"triangles": [[int(a), int(b), int(c)] for a, b, c in ch.simplices]}
+            volume_lab_hull = round(float(ch.volume), 2)
         except Exception:  # noqa: BLE001 —— Qhull 退化时跳过网格，仅渲染点云
             surface = None
+            volume_lab_hull = 0.0
 
     result = {
         "xy_points": [[round(float(x), 4), round(float(y), 4)] for x, y in xy],
@@ -576,6 +579,7 @@ def sample_process_gamut(process: dict, levels: int = 6, intent: str = "relative
             * (lab[:, 1].max() - lab[:, 1].min())
             * (lab[:, 2].max() - lab[:, 2].min())
         ),
+        "volume_lab_hull": volume_lab_hull,
         "L_range": [round(float(lab[:, 0].min()), 1), round(float(lab[:, 0].max()), 1)],
         "a_range": [round(float(lab[:, 1].min()), 1), round(float(lab[:, 1].max()), 1)],
         "b_range": [round(float(lab[:, 2].min()), 1), round(float(lab[:, 2].max()), 1)],
@@ -663,11 +667,86 @@ def _clip_convex(subject: np.ndarray, clip: np.ndarray) -> list:
     return out
 
 
+def compute_3d_lab_overlap(lab_a: np.ndarray, lab_b: np.ndarray) -> dict:
+    """精确计算两个 3D CIELAB 点云凸包的交集/并集体积与 Jaccard 共享率。
+
+    算法：
+    - 各自体积：``ConvexHull(lab).volume``（Lab³ 单位）；
+    - 交集体积：两凸包半空间方程合集 + ``scipy.optimize.linprog(highs)`` 求切比雪夫内点 +
+      ``HalfspaceIntersection`` 精确多面体凸包体积（非网格采样近似）；
+    - 并集体积：合并点云凸包体积；
+    - 退化/不相交（点数 < 4 或无公共内点）返回交集 0.0，不抛异常。
+    """
+    from scipy.optimize import linprog
+    from scipy.spatial import ConvexHull, HalfspaceIntersection, QhullError
+
+    pa = np.asarray(lab_a, dtype=np.float64).reshape(-1, 3)
+    pb = np.asarray(lab_b, dtype=np.float64).reshape(-1, 3)
+    pa = pa[np.isfinite(pa).all(axis=1)]
+    pb = pb[np.isfinite(pb).all(axis=1)]
+
+    def _safe_hull(pts: np.ndarray):
+        if len(pts) < 4:
+            return None
+        try:
+            return ConvexHull(pts)
+        except (QhullError, ValueError):
+            return None
+
+    hull_a = _safe_hull(pa)
+    hull_b = _safe_hull(pb)
+    vol_a = float(hull_a.volume) if hull_a is not None else 0.0
+    vol_b = float(hull_b.volume) if hull_b is not None else 0.0
+
+    merged = np.vstack([pa, pb]) if (len(pa) and len(pb)) else (pa if len(pa) else pb)
+    hull_union = _safe_hull(merged)
+    vol_union = float(hull_union.volume) if hull_union is not None else 0.0
+
+    vol_inter = 0.0
+    if hull_a is not None and hull_b is not None:
+        halfspaces = np.vstack([hull_a.equations, hull_b.equations])
+        a_ub = np.hstack([halfspaces[:, :3], np.ones((halfspaces.shape[0], 1))])
+        b_ub = -halfspaces[:, 3]
+        res = linprog(
+            c=[0.0, 0.0, 0.0, -1.0],
+            A_ub=a_ub,
+            b_ub=b_ub,
+            bounds=[(None, None), (None, None), (None, None), (0.0, None)],
+            method="highs",
+        )
+        if res.success and res.x is not None and float(res.x[3]) > 1e-9:
+            try:
+                hs = HalfspaceIntersection(halfspaces, res.x[:3])
+                verts = np.asarray(hs.intersections, dtype=np.float64)
+                hull_inter = _safe_hull(verts)
+                if hull_inter is not None:
+                    vol_inter = float(hull_inter.volume)
+            except (QhullError, ValueError):
+                vol_inter = 0.0
+
+    vol_inter = min(vol_inter, vol_a, vol_b)
+    if vol_union > 0.0:
+        vol_union = max(vol_union, vol_a, vol_b, vol_inter)
+    overlap_ratio = (vol_inter / vol_union) if vol_union > 0.0 else 0.0
+    inter_over_a = (vol_inter / vol_a) if vol_a > 0.0 else None
+    inter_over_b = (vol_inter / vol_b) if vol_b > 0.0 else None
+
+    return {
+        "volume_a": round(vol_a, 4),
+        "volume_b": round(vol_b, 4),
+        "intersection_volume": round(vol_inter, 4),
+        "union_volume": round(vol_union, 4),
+        "overlap_ratio": round(min(max(overlap_ratio, 0.0), 1.0), 4),
+        "inter_over_a": round(min(max(inter_over_a, 0.0), 1.0), 4) if inter_over_a is not None else None,
+        "inter_over_b": round(min(max(inter_over_b, 0.0), 1.0), 4) if inter_over_b is not None else None,
+    }
+
+
 def compare_gamuts(a_doc: dict, b_doc: dict, levels: int = 6) -> dict:
-    """双工艺色域对比：xy 平面凸包归属 + 凸包交集多边形与面积。
+    """双工艺色域对比：xy 平面凸包归属与交集面积 + 3D CIELAB 半空间交精确体积。
 
     a_in_b/b_in_a：对方凸包覆盖的采样点索引（指向各自 lab_points/xy_points）；
-    inter_poly：两凸包 xy 交集多边形；面积均为 xy 色度平面近似面积。
+    inter_poly：两凸包 xy 交集多边形；lab_overlap：精确 3D Lab 交集/并集/Jaccard 重合率。
     """
     ga = sample_process_gamut(a_doc, levels)
     gb = sample_process_gamut(b_doc, levels)
@@ -697,6 +776,10 @@ def compare_gamuts(a_doc: dict, b_doc: dict, levels: int = 6) -> dict:
 
     a_in_b_idx = [int(a_keep[i]) for i in np.where(a_in_b)[0]] if a_in_b is not None else []
     b_in_a_idx = [int(b_keep[i]) for i in np.where(b_in_a)[0]] if b_in_a is not None else []
+    lab_overlap = compute_3d_lab_overlap(
+        np.asarray(ga["lab_points"], dtype=np.float64),
+        np.asarray(gb["lab_points"], dtype=np.float64),
+    )
 
     return {
         "a": ga,
@@ -711,4 +794,5 @@ def compare_gamuts(a_doc: dict, b_doc: dict, levels: int = 6) -> dict:
         "area_inter": round(area_inter, 8),
         "area_inter_over_a": round(area_inter / area_a, 4) if area_a > 0 else None,
         "area_inter_over_b": round(area_inter / area_b, 4) if area_b > 0 else None,
+        "lab_overlap": lab_overlap,
     }

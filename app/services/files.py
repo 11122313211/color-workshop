@@ -9,6 +9,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import threading
+from collections import OrderedDict
 
 import numpy as np
 from PIL import Image, ImageCms
@@ -359,6 +361,66 @@ def _image_draw_dpi(reader, page, max_depth: int = 4) -> list[dict]:
     return results
 
 
+def _vector_color_audit(reader, page, resolve_cs, max_depth: int = 4) -> dict:
+    """解析内容流矢量/文字色彩指令（rg/RG/k/K/g/G/cs/CS）与 ExtGState 透明度。"""
+    spaces: set[str] = set()
+    has_transparency = False
+    try:
+        contents = page.get_contents()
+        if contents is None:
+            return {"spaces": [], "has_transparency": False}
+        from pypdf.generic import ContentStream
+    except Exception:  # noqa: BLE001
+        return {"spaces": [], "has_transparency": False}
+
+    def walk(stream, resources, depth: int) -> None:
+        nonlocal has_transparency
+        if depth > max_depth:
+            return
+        try:
+            ops = stream.operations if isinstance(stream, ContentStream) else ContentStream(stream, reader).operations
+        except Exception:  # noqa: BLE001
+            return
+        for operands, op in ops:
+            try:
+                if op in (b"rg", b"RG"):
+                    spaces.add("DeviceRGB")
+                elif op in (b"k", b"K"):
+                    spaces.add("DeviceCMYK")
+                elif op in (b"g", b"G"):
+                    spaces.add("DeviceGray")
+                elif op in (b"cs", b"CS") and operands:
+                    cs_name = resolve_cs(operands[0], resources)
+                    if cs_name:
+                        spaces.add(cs_name)
+                elif op == b"gs" and operands:
+                    ext_map = _deref(resources.get("/ExtGState"))
+                    if isinstance(ext_map, dict):
+                        gs_obj = _deref(ext_map.get(operands[0]))
+                        if isinstance(gs_obj, dict):
+                            ca_fill = gs_obj.get("/ca")
+                            ca_stroke = gs_obj.get("/CA")
+                            bm = str(gs_obj.get("/BM", "")).lstrip("/")
+                            if (
+                                (ca_fill is not None and float(ca_fill) < 0.999)
+                                or (ca_stroke is not None and float(ca_stroke) < 0.999)
+                                or (bm and bm not in ("Normal", "Compatible"))
+                            ):
+                                has_transparency = True
+                elif op == b"Do" and operands:
+                    name = str(operands[0]).lstrip("/")
+                    xobjects = _deref(resources.get("/XObject")) or {}
+                    xo = _deref(xobjects.get("/" + name))
+                    if xo is not None and str(xo.get("/Subtype", "")).lstrip("/") == "Form":
+                        sub_res = _deref(xo.get("/Resources")) or resources
+                        walk(xo, sub_res, depth + 1)
+            except Exception:  # noqa: BLE001
+                continue
+
+    walk(contents, _page_resources(page), 0)
+    return {"spaces": sorted(spaces), "has_transparency": has_transparency}
+
+
 def _pdf_preflight(
     data: bytes,
     filename: str = "",
@@ -429,6 +491,13 @@ def _pdf_preflight(
         "bleed": {"checked": True, "ok": True, "min_mm": None},
         "effective_dpi": {"checked": True, "min": None, "low_count": 0, "items": []},
         "page_format": None,
+        "vector_colorspaces": {
+            "spaces": [],
+            "has_device_rgb": False,
+            "has_device_cmyk": False,
+            "has_device_gray": False,
+            "rgb_pages": [],
+        },
     }
 
     def _colorspace_name(cs, page_res=None, depth: int = 0, seen: set[str] | None = None) -> str:
@@ -473,6 +542,20 @@ def _pdf_preflight(
         for draw in _image_draw_dpi(reader, page):
             draw["page"] = pi + 1
             pdf["effective_dpi"]["items"].append(draw)
+        vec_audit = _vector_color_audit(reader, page, _colorspace_name)
+        if vec_audit["has_transparency"]:
+            pdf["transparency"] = True
+        for sp_name in vec_audit["spaces"]:
+            if sp_name not in pdf["vector_colorspaces"]["spaces"]:
+                pdf["vector_colorspaces"]["spaces"].append(sp_name)
+            if sp_name.startswith("DeviceRGB"):
+                pdf["vector_colorspaces"]["has_device_rgb"] = True
+                if (pi + 1) not in pdf["vector_colorspaces"]["rgb_pages"]:
+                    pdf["vector_colorspaces"]["rgb_pages"].append(pi + 1)
+            elif sp_name.startswith("DeviceCMYK"):
+                pdf["vector_colorspaces"]["has_device_cmyk"] = True
+            elif sp_name.startswith("DeviceGray"):
+                pdf["vector_colorspaces"]["has_device_gray"] = True
         # 专色：页面 /ColorSpace 资源里的 /Separation 定义（兼容间接对象）
         cs_res = _deref(res.get("/ColorSpace"))
         if isinstance(cs_res, dict):
@@ -533,6 +616,14 @@ def _pdf_preflight(
         issues.append({
             "level": "warn",
             "message": f"{len(rgb_like)} 个图像为 RGB 色彩空间，印刷建议转 CMYK（可用「印前转换」处理图像后重新组版）",
+        })
+    vec_cs = pdf["vector_colorspaces"]
+    vec_cs["spaces"].sort()
+    if vec_cs["has_device_rgb"]:
+        pg_txt = "、".join(str(p) for p in vec_cs["rgb_pages"][:5]) + (" 等" if len(vec_cs["rgb_pages"]) > 5 else "")
+        issues.append({
+            "level": "warn",
+            "message": f"第 {pg_txt} 页含 DeviceRGB 矢量/文字色彩指令，CMYK 印刷前建议在排版软件转为 CMYK",
         })
     if pdf["spot_colors"]:
         issues.append({
@@ -690,6 +781,116 @@ def _pdf_preflight(
     }
 
 
+_XFORM_CACHE_MAX = 32
+_XFORM_TLS = threading.local()
+DEFAULT_OOG_DE_THRESHOLD = 3.0
+
+
+def _get_cached_transform(
+    cache_key: tuple,
+    src_prof,
+    dst_prof,
+    in_mode: str,
+    out_mode: str,
+    intent_flag,
+):
+    """线程局部有界 LRU 变换缓存（避免高频转换重复构表，且隔离 lcms2 跨线程调用风险）。"""
+    cache: OrderedDict | None = getattr(_XFORM_TLS, "cache", None)
+    if cache is None:
+        cache = OrderedDict()
+        _XFORM_TLS.cache = cache
+    hit = cache.get(cache_key)
+    if hit is not None:
+        cache.move_to_end(cache_key)
+        return hit
+    xform = ImageCms.buildTransform(
+        src_prof, dst_prof, in_mode, out_mode, renderingIntent=intent_flag,
+    )
+    cache[cache_key] = xform
+    while len(cache) > _XFORM_CACHE_MAX:
+        cache.popitem(last=False)
+    return xform
+
+
+def _decode_pil_lab(img: Image.Image) -> np.ndarray:
+    raw = np.asarray(img, dtype=np.uint8)
+    lab = np.empty(raw.shape, dtype=np.float32)
+    lab[..., 0] = raw[..., 0] / np.float32(2.55)
+    lab[..., 1:] = raw[..., 1:].astype(np.int8).astype(np.float32)
+    return lab
+
+
+def _compute_softproof_gamut_warning(
+    rgb_img: Image.Image,
+    converted: Image.Image,
+    proof: Image.Image,
+    *,
+    src_prof,
+    src_key: str,
+    dst_prof,
+    dst_key: str,
+    out_mode: str,
+    threshold_de: float = DEFAULT_OOG_DE_THRESHOLD,
+) -> dict:
+    """基于真实 Lab 往返色差（ΔE*ab）的软打样色域越界诊断与高亮掩图。
+
+    对超大图像等比缩放到长边 ≤ 512px 做诊断掩图，既保证全图覆盖又不拖慢响应。
+    """
+    diag_src = rgb_img
+    diag_conv = converted
+    diag_proof = proof
+    if max(rgb_img.size) > 512:
+        ratio = 512.0 / float(max(rgb_img.size))
+        nw = max(1, int(round(rgb_img.width * ratio)))
+        nh = max(1, int(round(rgb_img.height * ratio)))
+        diag_src = rgb_img.resize((nw, nh), Image.Resampling.BILINEAR)
+        diag_conv = converted.resize((nw, nh), Image.Resampling.BILINEAR)
+        diag_proof = proof.resize((nw, nh), Image.Resampling.BILINEAR)
+
+    lab_prof = ImageCms.createProfile("LAB")
+    rel = ImageCms.Intent.RELATIVE_COLORIMETRIC
+    to_lab_src = _get_cached_transform(
+        ("lab", src_key, "RGB", "LAB", int(rel)), src_prof, lab_prof, "RGB", "LAB", rel,
+    )
+    to_lab_dst = _get_cached_transform(
+        ("lab", dst_key, out_mode, "LAB", int(rel)), dst_prof, lab_prof, out_mode, "LAB", rel,
+    )
+    lab_src = _decode_pil_lab(ImageCms.applyTransform(diag_src, to_lab_src))
+    lab_dst = _decode_pil_lab(ImageCms.applyTransform(diag_conv, to_lab_dst))
+
+    diff = lab_src - lab_dst
+    de_map = np.sqrt(np.sum(diff * diff, axis=-1))
+    oog = de_map > float(threshold_de)
+    total = int(de_map.size)
+    oog_pixels = int(oog.sum())
+    oog_ratio = (oog_pixels / total) if total else 0.0
+
+    # 生成高亮越界叠加图（背景柔和去饱和软打样 + 越界像素品红告警色）
+    proof_arr = np.asarray(diag_proof.convert("RGB"), dtype=np.float32)
+    luma = (
+        0.299 * proof_arr[..., 0]
+        + 0.587 * proof_arr[..., 1]
+        + 0.114 * proof_arr[..., 2]
+    )[..., None]
+    overlay = np.clip(proof_arr * 0.45 + luma * 0.45, 0, 255).astype(np.uint8)
+    overlay[oog] = np.array([255, 45, 130], dtype=np.uint8)
+    mbuf = io.BytesIO()
+    Image.fromarray(overlay, mode="RGB").save(mbuf, format="PNG")
+    mask_b64 = "data:image/png;base64," + base64.b64encode(mbuf.getvalue()).decode("ascii")
+
+    return {
+        "method": "roundtrip_lab_de76",
+        "threshold_de": round(float(threshold_de), 2),
+        "total_pixels": total,
+        "out_of_gamut_pixels": oog_pixels,
+        "out_of_gamut_ratio": round(float(oog_ratio), 4),
+        "mean_de": round(float(np.mean(de_map)), 2) if total else 0.0,
+        "p95_de": round(float(np.percentile(de_map, 95)), 2) if total else 0.0,
+        "max_de": round(float(np.max(de_map)), 2) if total else 0.0,
+        "mask_b64": mask_b64,
+    }
+
+
 def convert_image(
     image_bytes: bytes,
     process_icc_bytes: bytes,
@@ -701,7 +902,7 @@ def convert_image(
     返回:
         preview_b64: 软打样预览（转换结果经逆向变换回 RGB 显示）
         file_b64: 成品文件（CMYK 工艺输出 TIFF，RGB 工艺输出 PNG）
-        file_format / output_mode
+        file_format / output_mode / gamut_warning（越界像素占比与高亮掩图）
     """
     if image_bytes[:5] == b"%PDF-":
         raise ValueError("PDF 暂不支持 ICC 转换（仅预检），请导出页面图像后再试")
@@ -710,18 +911,21 @@ def convert_image(
 
     if embedded:
         src_prof = ImageCms.getOpenProfile(io.BytesIO(embedded))
+        src_key = hashlib.sha256(embedded).hexdigest()[:16]
         src_name = "嵌入 ICC"
     else:
         src_prof = ImageCms.createProfile("sRGB")
+        src_key = "builtin:sRGB"
         src_name = "sRGB（假设）"
 
     dst_prof = ImageCms.getOpenProfile(io.BytesIO(process_icc_bytes))
+    dst_key = hashlib.sha256(process_icc_bytes).hexdigest()[:16]
     intent_flag = _INTENT_MAP.get(intent, ImageCms.Intent.RELATIVE_COLORIMETRIC)
 
     out_mode = "CMYK" if device_space == "CMYK" else "RGB"
-    xform = ImageCms.buildTransform(
-        src_prof, dst_prof, "RGB", out_mode,
-        renderingIntent=intent_flag,
+    xform = _get_cached_transform(
+        ("fwd", src_key, dst_key, "RGB", out_mode, int(intent_flag)),
+        src_prof, dst_prof, "RGB", out_mode, intent_flag,
     )
     rgb_img = img.convert("RGB")
     converted = ImageCms.applyTransform(rgb_img, xform)
@@ -733,14 +937,27 @@ def convert_image(
     file_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
 
     # 软打样预览：转换结果经逆向变换回 sRGB 展示
-    rev = ImageCms.buildTransform(
-        dst_prof, ImageCms.createProfile("sRGB"), out_mode, "RGB",
-        renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC,
+    srgb_prof = ImageCms.createProfile("sRGB")
+    rel = ImageCms.Intent.RELATIVE_COLORIMETRIC
+    rev = _get_cached_transform(
+        ("rev", dst_key, "builtin:sRGB", out_mode, "RGB", int(rel)),
+        dst_prof, srgb_prof, out_mode, "RGB", rel,
     )
     proof = ImageCms.applyTransform(converted, rev)
     pbuf = io.BytesIO()
     proof.save(pbuf, format="PNG")
     preview_b64 = base64.b64encode(pbuf.getvalue()).decode("ascii")
+
+    gamut_warning = _compute_softproof_gamut_warning(
+        rgb_img,
+        converted,
+        proof,
+        src_prof=src_prof,
+        src_key=src_key,
+        dst_prof=dst_prof,
+        dst_key=dst_key,
+        out_mode=out_mode,
+    )
 
     return {
         "preview_b64": f"data:image/png;base64,{preview_b64}",
@@ -748,4 +965,5 @@ def convert_image(
         "file_format": out_format,
         "output_mode": out_mode,
         "source_profile": src_name,
+        "gamut_warning": gamut_warning,
     }

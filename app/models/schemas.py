@@ -439,6 +439,7 @@ class FileConvertResponse(BaseModel):
     output_mode: str
     source_profile: str = ""
     softproof: dict = {}
+    gamut_warning: dict = {}
 
 
 # V0.9 P0-2 · PDF/X-4 结构封装 + 渲染后验证防线

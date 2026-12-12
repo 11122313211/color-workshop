@@ -102,20 +102,24 @@ def list_passport_versions(pid: str):
 def export_passport(
     pid: str,
     version: int,
-    format: str = Query("json", description="json / md"),
+    format: str = Query("json", description="json / md / html"),
 ):
     proc = _process_or_404(pid)
     store = PassportStore()
     snapshot = store.get_version(pid, version)
     if snapshot is None:
         raise HTTPException(404, "护照版本不存在")
-    if format not in ("json", "md"):
-        raise HTTPException(422, "format 仅支持 json / md")
+    if format not in ("json", "md", "html"):
+        raise HTTPException(422, "format 仅支持 json / md / html")
     exposed = store.expose(snapshot, proc)
     if format == "md":
         content = store.to_markdown(exposed)
         media = "text/markdown; charset=utf-8"
         ext = "md"
+    elif format == "html":
+        content = store.to_html(exposed)
+        media = "text/html; charset=utf-8"
+        ext = "html"
     else:
         content = store.to_json(exposed)
         media = "application/json; charset=utf-8"
