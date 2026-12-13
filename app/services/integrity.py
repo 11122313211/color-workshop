@@ -59,18 +59,6 @@ ACTION_SPECS: tuple[dict, ...] = (
         ),
     },
     {
-        "action": "mark_orphan_signoffs",
-        "category": "signoffs",
-        "detail": "orphan_signoffs",
-        "description": "孤儿签样标记 orphaned 保留（不删除证据）",
-        "aliases": (
-            "mark_signoffs_orphaned",
-            "mark_orphan_signoff",
-            "orphan_signoffs",
-            "signoff",
-        ),
-    },
-    {
         "action": "delete_orphan_recipes",
         "category": "recipes",
         "detail": "orphan_recipes",
@@ -101,17 +89,6 @@ ACTION_SPECS: tuple[dict, ...] = (
             "delete_calibrations",
             "orphan_calibrations",
             "calibration",
-        ),
-    },
-    {
-        "action": "delete_orphan_passports",
-        "category": "passports",
-        "detail": "orphan_passports",
-        "description": "删除孤儿护照版本桶（派生数据）",
-        "aliases": (
-            "delete_passports",
-            "orphan_passports",
-            "passport",
         ),
     },
     {
@@ -159,15 +136,12 @@ def build_report() -> dict:
     recipe_docs = list(_store("recipes.json").all().values())
     compensation_docs = _store("compensations.json").all()
     calibration_docs = list(_store("calibrations.json").all().values())
-    passport_buckets = _store("passports.json").all()
 
     from .evaluations import EvaluationStore
     from .measurements import MeasurementStore
-    from .signoffs import SignoffStore
 
     sessions = MeasurementStore().list_sessions()
     evaluations = EvaluationStore().list_evaluations()
-    signoffs = SignoffStore().list()
 
     orphan_recipes = [
         doc for doc in recipe_docs
@@ -182,11 +156,6 @@ def build_report() -> dict:
         doc for doc in calibration_docs
         if _issue_item_process(doc) and _issue_item_process(doc) not in process_ids
     ]
-    orphan_passports = [
-        {"process_id": str(pid), "versions": len(_raw_passport_versions(doc))}
-        for pid, doc in passport_buckets.items()
-        if str(pid) not in process_ids
-    ]
     orphan_sessions = [
         session for session in sessions
         if _issue_item_process(session)
@@ -200,12 +169,6 @@ def build_report() -> dict:
         and _issue_item_process(evaluation) not in process_ids
         and not evaluation.get("detached_from_process")
         and not evaluation.get("detached_at")
-    ]
-    orphan_signoffs = [
-        signoff for signoff in signoffs
-        if _issue_item_process(signoff)
-        and _issue_item_process(signoff) not in process_ids
-        and not signoff.get("orphaned_at")
     ]
 
     missing_icc = []
@@ -282,7 +245,6 @@ def build_report() -> dict:
             }
             for doc in orphan_calibrations
         ],
-        "orphan_passports": orphan_passports,
         "orphan_measurement_sessions": [
             {
                 "id": session.get("id", ""),
@@ -302,16 +264,6 @@ def build_report() -> dict:
             }
             for evaluation in orphan_evaluations
         ],
-        "orphan_signoffs": [
-            {
-                "id": signoff.get("id", ""),
-                "process_id": signoff.get("process_id", ""),
-                "state": signoff.get("state", "draft"),
-                "title": signoff.get("title", ""),
-                "created_at": signoff.get("created_at", ""),
-            }
-            for signoff in orphan_signoffs
-        ],
         "missing_icc": missing_icc,
         "unreferenced_icc": unreferenced_icc,
     }
@@ -323,17 +275,13 @@ def build_report() -> dict:
         "recipes_total": len(recipe_docs),
         "compensations_total": len(compensation_docs),
         "calibrations_total": len(calibration_docs),
-        "passports_total": len(passport_buckets),
         "measurement_sessions_total": len(sessions),
         "evaluations_total": len(evaluations),
-        "signoffs_total": len(signoffs),
         "orphan_recipes": len(orphan_recipes),
         "orphan_compensations": len(orphan_compensations),
         "orphan_calibrations": len(orphan_calibrations),
-        "orphan_passports": len(orphan_passports),
         "orphan_measurement_sessions": len(orphan_sessions),
         "orphan_evaluations": len(orphan_evaluations),
-        "orphan_signoffs": len(orphan_signoffs),
         "missing_icc": len(missing_icc),
         "unreferenced_icc": len(unreferenced_icc),
     }
@@ -343,10 +291,8 @@ def build_report() -> dict:
             "orphan_recipes",
             "orphan_compensations",
             "orphan_calibrations",
-            "orphan_passports",
             "orphan_measurement_sessions",
             "orphan_evaluations",
-            "orphan_signoffs",
             "missing_icc",
             "unreferenced_icc",
         )
@@ -468,10 +414,6 @@ def _repair_impl(dry_run: bool, specs: list[dict]) -> dict:
             "recipes": summary["orphan_recipes"] if _has(specs, "delete_orphan_recipes") else 0,
             "compensations": summary["orphan_compensations"] if _has(specs, "delete_orphan_compensations") else 0,
             "calibrations": summary["orphan_calibrations"] if _has(specs, "delete_orphan_calibrations") else 0,
-            "passports": (
-                sum(item.get("versions", 0) for item in details["orphan_passports"])
-                if _has(specs, "delete_orphan_passports") else 0
-            ),
         },
         "detached": {
             "measurement_sessions": (
@@ -483,12 +425,6 @@ def _repair_impl(dry_run: bool, specs: list[dict]) -> dict:
                 if _has(specs, "detach_orphan_evaluations") else 0
             ),
         },
-        "orphaned": {
-            "signoffs": (
-                summary["orphan_signoffs"]
-                if _has(specs, "mark_orphan_signoffs") else 0
-            ),
-        },
         "quarantined": {
             "icc_files": (
                 summary["unreferenced_icc"]
@@ -498,9 +434,8 @@ def _repair_impl(dry_run: bool, specs: list[dict]) -> dict:
     }
 
     executed = {
-        "deleted": {"recipes": 0, "compensations": 0, "calibrations": 0, "passports": 0},
+        "deleted": {"recipes": 0, "compensations": 0, "calibrations": 0},
         "detached": {"measurement_sessions": 0, "evaluations": 0},
-        "orphaned": {"signoffs": 0},
         "quarantined": {"icc_files": 0},
         "skipped": {"items": 0},
     }
@@ -532,9 +467,8 @@ def _repair_impl(dry_run: bool, specs: list[dict]) -> dict:
         "actions": action_results,
         "planned": planned,
         "counts": executed if not dry_run else {
-            "deleted": {"recipes": 0, "compensations": 0, "calibrations": 0, "passports": 0},
+            "deleted": {"recipes": 0, "compensations": 0, "calibrations": 0},
             "detached": {"measurement_sessions": 0, "evaluations": 0},
-            "orphaned": {"signoffs": 0},
             "quarantined": {"icc_files": 0},
             "skipped": {"items": 0},
         },
@@ -592,26 +526,6 @@ def _apply(details: dict, specs: list[dict], executed: dict) -> None:
 
         store.update(_detach_ev)
 
-    if "mark_orphan_signoffs" in selected and details["orphan_signoffs"]:
-        store = _store("signoffs.json")
-
-        def _mark_sg(data: dict) -> None:
-            for item in details["orphan_signoffs"]:
-                sid = item.get("id", "")
-                doc = data.get(sid)
-                if (
-                    not isinstance(doc, dict)
-                    or doc.get("process_id") != item.get("process_id")
-                    or doc.get("orphaned_at")
-                ):
-                    executed["skipped"]["items"] += 1
-                    continue
-                doc["orphaned_at"] = now
-                doc["orphan_reason"] = ORPHAN_REASON_MISSING_PROCESS
-                executed["orphaned"]["signoffs"] += 1
-
-        store.update(_mark_sg)
-
     if "delete_orphan_recipes" in selected and details["orphan_recipes"]:
         store = _store("recipes.json")
         keys = [item.get("id", "") for item in details["orphan_recipes"]]
@@ -632,20 +546,6 @@ def _apply(details: dict, specs: list[dict], executed: dict) -> None:
         removed = store.delete_many(keys)
         executed["deleted"]["calibrations"] += removed
         executed["skipped"]["items"] += max(0, len(keys) - removed)
-
-    if "delete_orphan_passports" in selected and details["orphan_passports"]:
-        store = _store("passports.json")
-
-        def _del_pp(data: dict) -> None:
-            for item in details["orphan_passports"]:
-                pid = item.get("process_id", "")
-                if pid in data:
-                    del data[pid]
-                    executed["deleted"]["passports"] += int(item.get("versions", 0) or 0)
-                else:
-                    executed["skipped"]["items"] += 1
-
-        store.update(_del_pp)
 
     if "quarantine_unreferenced_icc" in selected:
         for item in details["unreferenced_icc"]:

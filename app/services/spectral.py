@@ -26,6 +26,16 @@ CONDITION_META = {
     "D65": {"label": "D65 / 2°", "illuminant": "D65"},
     "A": {"label": "A / 2°", "illuminant": "A"},
     "FL11": {"label": "CIE F11 / 2°", "illuminant": "FL11"},
+    # CIE 15:2018 现代 LED 标准照明体
+    "LED-B1": {"label": "CIE LED-B1 (2733K) / 2°", "illuminant": "LED-B1"},
+    "LED-B2": {"label": "CIE LED-B2 (2998K) / 2°", "illuminant": "LED-B2"},
+    "LED-B3": {"label": "CIE LED-B3 (4103K) / 2°", "illuminant": "LED-B3"},
+    "LED-B4": {"label": "CIE LED-B4 (5109K) / 2°", "illuminant": "LED-B4"},
+    "LED-B5": {"label": "CIE LED-B5 (6598K) / 2°", "illuminant": "LED-B5"},
+    "LED-BH1": {"label": "CIE LED-BH1 (2851K) / 2°", "illuminant": "LED-BH1"},
+    "LED-RGB1": {"label": "CIE LED-RGB1 (2840K) / 2°", "illuminant": "LED-RGB1"},
+    "LED-V1": {"label": "CIE LED-V1 (2724K) / 2°", "illuminant": "LED-V1"},
+    "LED-V2": {"label": "CIE LED-V2 (4070K) / 2°", "illuminant": "LED-V2"},
 }
 
 #: 默认风险阈值：≤1.0 low，≤2.0 medium，>2.0 high
@@ -55,7 +65,8 @@ def normalize_conditions(conditions: Iterable[str] | None) -> tuple[str, ...]:
     for raw in source:
         key = str(raw).strip().upper()
         if key not in CONDITION_META:
-            raise ValueError(f"不支持的光源条件：{raw}（仅支持 D50/D65/A/FL11）")
+            supported = "/".join(CONDITION_META.keys())
+            raise ValueError(f"不支持的光源条件：{raw}（支持 {supported}）")
         if key not in out:
             out.append(key)
     if not out:

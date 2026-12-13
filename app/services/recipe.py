@@ -9,8 +9,10 @@
   局部迭代精搜（坐标下降 + 步长细化，大量正向预测直至 ΔE 达标）
 - 实测验证闭环：模型误差补偿（p' = t - (m - p)）后再次反查
 
-精度说明：ImageCms LAB 输出为 8-bit 量化（L 步长 ≈ 0.39，a/b 步长 ≈ 1.0），
-预测 ΔE 的不确定度约 ±0.4；ΔE 低于 0.5 时提前停止精搜，避免无效预测。
+精度说明（V0.14 阶段 0 升级）：优先经纯 NumPy float64 ICC 评估引擎
+（``app.services.icc.eval``，支持 Kuhn 四面体/五胞体单纯形插值与多线性插值）
+执行正向计算，彻底打破 Pillow ImageCms 8-bit 量化地板；仅在遇到奇异/v5 私有
+profile 时安全回退至 lcms2 8-bit。
 """
 
 from __future__ import annotations
@@ -29,26 +31,25 @@ from PIL import Image, ImageCms
 
 from ..algorithms.core import delta_e, delta_e_batch
 from .filedb import JsonStore
+from .icc.eval import InterpolationMethod, evict_evaluator_cache, get_evaluator
 from .processes import DATA_DIR, SPACE_CHANNELS
 
 # 每通道名（配方展示）
 CHANNEL_NAMES = {4: ["C", "M", "Y", "K"], 3: ["R", "G", "B"], 1: ["K"]}
 
-# 设备通道数 -> lcms 输入签名候选（GRAY 必须 "L"：buildTransform 接受 "GRAY"
-# 但 applyTransform 时图像模式恒为 "L" 必然 mismatch）
+# 设备通道数 -> lcms 输入签名候选（仅回退路径使用）
 _IN_MODE_CANDIDATES = {1: ["L", "GRAY"], 3: ["RGB"], 4: ["CMYK"]}
 
 # 粗查表网格密度（每通道档位数）：17 档 = 6.25% 步长
 LUT_LEVELS = 17
 
-# 8-bit LAB 量化地板：ΔE 低于此值停止精搜（继续搜索无意义）
-DE_FLOOR = 0.5
+# float64 引擎收敛地板：ΔE 低于此值提前停止精搜；8-bit 回退路径使用 0.5 地板
+DE_FLOOR = 0.02
+DE_FLOOR_8BIT = 0.5
 
-# 插值精搜层：插值面（LUT 多线性插值，连续）负责排序与引导步长，真实 forward 定夺；
-# 真实 ΔE 低于此值即提前收手（继续搜索收益趋零）
-REFINE_FLOOR = 0.10
+# 精搜参数
+REFINE_FLOOR = 0.02
 REFINE_STEP_MIN = 1.0 / 2048.0  # ≈0.05% 墨量
-# 总开关（测试对照用：False 时完全走 V0.3 粗搜路径）
 REFINE_ENABLED = True
 
 # 有界进程内缓存：按 profile 内容哈希复用粗查表与插值器；Transform 按线程隔离防止 lcms2 跨线程并发风险
@@ -71,12 +72,13 @@ _BRADFORD_D50_TO_D65 = np.array(
 
 
 def evict_icc_cache(sha16: str) -> None:
-    """按 ICC 内容哈希清理 LUT 与插值缓存。"""
+    """按 ICC 内容哈希清理 LUT、插值与浮点评估器缓存。"""
     prefix = f"{sha16}:"
     with _cache_lock:
         for cache in (_luts, _interps):
             for key in [k for k in cache if k.startswith(prefix)]:
                 cache.pop(key, None)
+    evict_evaluator_cache(sha16)
 
 
 def _thread_transforms() -> OrderedDict[str, ImageCms.ImageCmsTransform]:
@@ -110,14 +112,40 @@ def _image_mode(channels: int) -> str:
     return "L"
 
 
-def _build_forward(icc_bytes: bytes, channels: int) -> Callable:
+def _build_forward(
+    icc_bytes: bytes,
+    channels: int,
+    *,
+    intent: str = "relative",
+    interpolation: InterpolationMethod = "simplex",
+) -> Callable:
     """构建正向评估器 forward(values(NxC, 0-1)) -> Lab(Nx3)。
 
-    变换对象按线程独立缓存（避免 lcms2 Transform 跨线程并发调用风险），有界 LRU 淘汰。
+    优先使用纯 NumPy float64 ICC 评估器（零 8-bit 量化地板）；若 profile 含暂未支持
+    的私有/v5 变换结构，则自动安全回退至线程隔离的 Pillow ImageCms 变换。
     """
-    tkey = f"{_sha(icc_bytes)}:{channels}"
+    try:
+        ev = get_evaluator(icc_bytes)
+        if ev.supports_forward and ev.channels == channels:
+            def forward_f64(values) -> np.ndarray:
+                vals = np.clip(np.asarray(values, dtype=np.float64), 0.0, 1.0)
+                if vals.ndim == 1:
+                    vals = vals.reshape(1, channels)
+                return ev.device_to_lab(vals, intent=intent, interpolation=interpolation)
+
+            forward_f64.precision = "float64"  # type: ignore[attr-defined]
+            return forward_f64
+    except Exception:  # noqa: BLE001 —— 非标准 profile 安全回退 lcms2
+        pass
+
+    tkey = f"{_sha(icc_bytes)}:{channels}:{intent}"
     transforms = _thread_transforms()
     xform = transforms.get(tkey)
+    cms_intent = (
+        ImageCms.Intent.ABSOLUTE_COLORIMETRIC
+        if intent == "absolute"
+        else ImageCms.Intent.RELATIVE_COLORIMETRIC
+    )
     if xform is None:
         prof_dev = ImageCms.getOpenProfile(io.BytesIO(icc_bytes))
         prof_lab = ImageCms.createProfile("LAB")
@@ -127,7 +155,7 @@ def _build_forward(icc_bytes: bytes, channels: int) -> Callable:
             try:
                 xform = ImageCms.buildTransform(
                     prof_dev, prof_lab, in_mode, "LAB",
-                    renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC,
+                    renderingIntent=cms_intent,
                 )
                 break
             except Exception as e:  # noqa: BLE001 —— 逐候选尝试签名
@@ -142,22 +170,21 @@ def _build_forward(icc_bytes: bytes, channels: int) -> Callable:
 
     mode = _image_mode(channels)
 
-    def forward(values) -> np.ndarray:
+    def forward_8bit(values) -> np.ndarray:
         vals = np.asarray(values, dtype=np.float64)
         n = vals.shape[0]
         arr = (np.clip(vals, 0.0, 1.0) * 255.0).round().astype("uint8")
-        # L 模式需 2D 数组；RGB/CMYK 为 (n,1,C)
         shape = (n, channels) if mode == "L" else (n, 1, channels)
         img = Image.fromarray(arr.reshape(shape), mode=mode)
         out = ImageCms.applyTransform(img, xform)
-        # PIL LAB 模式存储：L 字节 = L*2.55；a/b 字节 = int8 补码（有符号 a*/b*）
         raw = np.asarray(out, dtype=np.uint8).reshape(n, 3)
         lab = np.empty((n, 3), dtype=np.float64)
         lab[:, 0] = raw[:, 0] / 2.55
         lab[:, 1:] = raw[:, 1:].astype(np.int8)
         return lab
 
-    return forward
+    forward_8bit.precision = "8bit_fallback"  # type: ignore[attr-defined]
+    return forward_8bit
 
 
 def _make_interp(pts: np.ndarray, labs: np.ndarray, levels: int, channels: int) -> Callable:
@@ -254,26 +281,42 @@ def predict_recipe(
     if device_bias is not None:
         bias_arr = np.asarray(device_bias, dtype=np.float64)
         if bias_arr.shape == (channels,) and np.all(np.isfinite(bias_arr)):
-            bias = np.clip(bias_arr, -0.15, 0.15)
+            clipped = np.clip(bias_arr, -0.15, 0.15)
+            if np.any(np.abs(clipped) > 1e-9):
+                bias = clipped
+
+    # 根因修复（V0.14）：device_bias 代表「使物理机台匹配目标所需的设备增量 Δx」
+    # 即物理响应 f_eff(x) = f_ICC(clip(x - bias, 0, 1))，避免精搜在未修正 f_ICC 上将偏置抵消
+    def eff_forward(values: np.ndarray) -> np.ndarray:
+        vals = np.asarray(values, dtype=np.float64)
+        if bias is None:
+            return forward(vals)
+        return forward(np.clip(vals - bias[None, :], 0.0, 1.0))
+
+    def eff_interp(values: np.ndarray) -> np.ndarray:
+        vals = np.asarray(values, dtype=np.float64)
+        if bias is None:
+            return interp(vals)
+        return interp(np.clip(vals - bias[None, :], 0.0, 1.0))
+
+    de_floor = DE_FLOOR if getattr(forward, "precision", "float64") == "float64" else DE_FLOOR_8BIT
 
     predictions = 0
-    # Lab 最近邻粗排，取 3 个种子并行精搜
+    # 粗排先用 ΔE76 快速筛出前 64 个近邻，再用目标色差公式（如 CIEDE2000）精排取 top-3 种子
     dist = np.linalg.norm(lut_labs - target, axis=1)
-    seed_idx = np.argsort(dist)[:3]
+    top_k = min(64, len(lut_labs))
+    pre_idx = np.argpartition(dist, top_k - 1)[:top_k]
+    pre_des = delta_e_batch(lut_labs[pre_idx], target, method)
+    seed_idx = pre_idx[np.argsort(pre_des)[:3]]
 
     best: dict | None = None
     for si in seed_idx:
-        cur_val = lut_pts[si].copy()
         if bias is not None:
-            shifted = np.clip(cur_val + bias, 0.0, 1.0)
-            if not np.array_equal(shifted, cur_val):
-                cur_val = shifted
-                # 种子发生偏置位移后必须用真实 forward 同步重算 Lab，防止配方与 predicted_lab 脱节
-                cur_lab = forward(cur_val.reshape(1, channels))[0]
-                predictions += 1
-            else:
-                cur_lab = lut_labs[si].copy()
+            cur_val = np.clip(lut_pts[si] + bias, 0.0, 1.0)
+            cur_lab = eff_forward(cur_val.reshape(1, channels))[0]
+            predictions += 1
         else:
+            cur_val = lut_pts[si].copy()
             cur_lab = lut_labs[si].copy()
         cur_de = float(delta_e(cur_lab, target, method))
         traj = [round(cur_de, 3)]
@@ -281,7 +324,7 @@ def predict_recipe(
 
         for _ in range(max_rounds):
             cand = np.clip(cur_val + step * unit_off, 0.0, 1.0)
-            cand_labs = forward(cand)
+            cand_labs = eff_forward(cand)
             predictions += len(cand)
             des = delta_e_batch(cand_labs, target, method)
             k = int(np.argmin(des))
@@ -291,11 +334,10 @@ def predict_recipe(
                 cur_lab = cand_labs[k]
                 traj.append(round(cur_de, 3))
             else:
-                # 该步长无改进 -> 细化步长（轨迹不重复记录同一 ΔE）
                 step /= 2.0
-                if step < 1.0 / 255.0:
+                if step < REFINE_STEP_MIN:
                     break
-            if cur_de <= DE_FLOOR:
+            if cur_de <= de_floor:
                 break
 
         if best is None or cur_de < best["delta_e"]:
@@ -306,24 +348,23 @@ def predict_recipe(
                 "trajectory": traj,
             }
 
-    # —— 插值精搜：连续插值目标引导更细步长的下降，候选经真实 forward 定夺 ——
+    # —— 精搜层：连续步长细化至 1/2048（≈0.05% 墨量），候选经真实浮点 eff_forward 定夺 ——
     refine_preds = 0
     if REFINE_ENABLED and best is not None and best["delta_e"] > REFINE_FLOOR:
         cur_val = best["value"].copy()
-        cur_de_i = float(delta_e(interp(cur_val[None, :])[0], target, method))
+        cur_de_i = float(delta_e(eff_interp(cur_val[None, :])[0], target, method))
         bt_val, bt_lab, bt_de = best["value"].copy(), best["lab"].copy(), best["delta_e"]
         step = (1.0 / (LUT_LEVELS - 1)) / 4.0  # 1/64 ≈ 1.56%
         for _ in range(max_rounds * 2):
             cand = np.clip(cur_val + step * unit_off, 0.0, 1.0)
-            des_i = delta_e_batch(interp(cand), target, method)
+            des_i = delta_e_batch(eff_interp(cand), target, method)
             refine_preds += len(cand)
-            # 插值 top-2 去重后单次批量真实评估
             top_idx = np.argsort(des_i)[:2]
             top_vals = [cand[int(top_idx[0])]]
             if len(top_idx) > 1 and not np.array_equal(cand[int(top_idx[1])], top_vals[0]):
                 top_vals.append(cand[int(top_idx[1])])
             top_batch = np.asarray(top_vals, dtype=np.float64)
-            top_labs = forward(top_batch)
+            top_labs = eff_forward(top_batch)
             predictions += len(top_batch)
             top_des = delta_e_batch(top_labs, target, method)
             best_t = int(np.argmin(top_des))

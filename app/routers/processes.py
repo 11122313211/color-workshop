@@ -54,19 +54,6 @@ class ProcessUpdateRequest(BaseModel):
     )
 
 
-def _passport_summary(pid: str) -> dict | None:
-    """最轻量的护照摘要；护照服务异常不得影响工艺主数据读取。"""
-    from ..services.passport import PassportStore
-
-    try:
-        doc = process_store.get(pid)
-        if not doc:
-            return None
-        return PassportStore().summary_for_process(doc)
-    except Exception:  # noqa: BLE001 —— 护照损坏/旧数据时工艺仍可用
-        return None
-
-
 @router.post("")
 async def create_process(
     request: Request,
@@ -102,7 +89,7 @@ async def create_process(
         raise HTTPException(422, str(e)) from e
     except Exception as e:  # noqa: BLE001 —— 无效 ICC 文件
         raise HTTPException(400, f"无法解析 ICC 文件: {e}") from e
-    return {**doc, "passport_summary": None}
+    return doc
 
 
 @router.get("")
@@ -110,14 +97,12 @@ def list_processes(
     summary: bool = Query(False, description="附带色域摘要与达标率"),
     include_archived: bool = Query(False, description="是否包含已归档工艺（默认 0）"),
 ):
-    """工艺列表。默认仅 active；summary=1 时一次性分组聚合配方达标率、护照与色域摘要。"""
+    """工艺列表。默认仅 active；summary=1 时一次性分组聚合配方达标率与色域摘要。"""
     docs = process_store.list(include_archived=include_archived)
     if not summary:
         return docs
-    from ..services.passport import PassportStore
     from ..services.recipe import RecipeStore
 
-    # 一次性读取全量配方按 process_id 分组，避免 N 次全表扫描
     by_proc_recipes: dict[str, list[dict]] = {}
     for rec in RecipeStore().list():
         pid = rec.get("process_id", "")
@@ -126,17 +111,12 @@ def list_processes(
             if len(bucket) < 20:
                 bucket.append(rec)
 
-    passport_store = PassportStore()
     out = []
     for doc in docs:
         item = {**doc}
         try:
-            item["passport_summary"] = passport_store.summary_for_process(doc)
-        except Exception:  # noqa: BLE001
-            item["passport_summary"] = None
-        try:
             item["gamut_summary"] = gamut_summary(doc)
-        except Exception:  # noqa: BLE001 —— 色域采样失败的工艺照常返回，摘要置空
+        except Exception:  # noqa: BLE001
             item["gamut_summary"] = None
         hist = by_proc_recipes.get(doc["id"], [])
         item["pass_rate"] = round(
@@ -151,12 +131,10 @@ def get_process(pid: str):
     doc = process_store.get(pid)
     if not doc:
         raise HTTPException(404, "工艺不存在")
-    doc = {
+    return {
         **doc,
         "compensation": _compensations.get(pid),
-        "passport_summary": _passport_summary(pid),
     }
-    return doc
 
 
 @router.patch("/{pid}")
@@ -177,7 +155,7 @@ def update_process(pid: str, req: ProcessUpdateRequest):
         raise HTTPException(409, detail=archived_detail()) from e
     if not doc:
         raise HTTPException(404, "工艺不存在")
-    return {**doc, "passport_summary": _passport_summary(pid)}
+    return doc
 
 
 @router.put("/{pid}/icc")

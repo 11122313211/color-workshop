@@ -32,8 +32,6 @@ dependencies = [
     "coloraide>=3.0.0",
     "pydantic>=2.7.0",
     "scipy>=1.13.0",
-    "pypdf>=5.0.0",
-    "pypdfium2>=4.30.0",
 ]
 
 [project.optional-dependencies]

@@ -7,8 +7,7 @@
 - ``audit``          数据完整性审计（默认 ``--dry-run``，显式 ``--apply`` 修复）；
 - ``inspect-icc``    零依赖 ICC 二进制解析、19 条校验与 HDR 识别；
 - ``backup``         原子打包数据目录快照（含 SHA-256 清单 ZIP）；
-- ``verify-backup``  校验备份包文件完整性与路径安全；
-- ``verify-package`` 校验签样放行标准化交付包（ZIP）防篡改与 SHA-256 清单。
+- ``verify-backup``  校验备份包文件完整性与路径安全。
 """
 
 from __future__ import annotations
@@ -138,18 +137,6 @@ def _cmd_verify_backup(args: argparse.Namespace) -> int:
     return 0 if result["valid"] else 1
 
 
-def _cmd_verify_package(args: argparse.Namespace) -> int:
-    from .services.delivery import verify_release_package
-
-    path = Path(args.file)
-    if not path.is_file():
-        print(f"错误：交付包不存在：{path}", file=sys.stderr)
-        return 2
-    result = verify_release_package(path.read_bytes())
-    _print_json(result)
-    return 0 if result["valid"] else 1
-
-
 def build_parser() -> argparse.ArgumentParser:
     settings = get_settings()
     parser = argparse.ArgumentParser(
@@ -205,10 +192,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_vbak = sub.add_parser("verify-backup", help="校验数据备份 ZIP 的 SHA-256 与路径安全")
     p_vbak.add_argument("file", help="备份 ZIP 路径")
     p_vbak.set_defaults(func=_cmd_verify_backup)
-
-    p_vpkg = sub.add_parser("verify-package", help="校验签样标准化交付包（ZIP）完整性与防篡改")
-    p_vpkg.add_argument("file", help="交付包 ZIP 路径")
-    p_vpkg.set_defaults(func=_cmd_verify_package)
 
     return parser
 

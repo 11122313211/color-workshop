@@ -343,44 +343,118 @@ def _xyz_batch_to_rgb(xyz: np.ndarray, space: str) -> np.ndarray:
 # 色域计算（设备色域边界 / 覆盖率）
 # ---------------------------------------------------------------------------
 
+def xyz_to_uv_prime(xyz) -> np.ndarray:
+    """CIEXYZ → CIE 1976 UCS (u', v') 感知更均匀色度坐标（向量化）。"""
+    arr = np.asarray(xyz, dtype=np.float64)
+    single = arr.ndim == 1
+    pts = arr.reshape(1, 3) if single else arr.reshape(-1, 3)
+    denom = pts[:, 0] + 15.0 * pts[:, 1] + 3.0 * pts[:, 2]
+    uv = np.zeros((len(pts), 2), dtype=np.float64)
+    ok = denom > 1e-12
+    uv[ok, 0] = 4.0 * pts[ok, 0] / denom[ok]
+    uv[ok, 1] = 9.0 * pts[ok, 1] / denom[ok]
+    return uv[0] if single else uv
+
+
+def xy_to_uv_prime(xy) -> np.ndarray:
+    """CIE 1931 (x, y) → CIE 1976 UCS (u', v') 色度坐标（向量化）。"""
+    arr = np.asarray(xy, dtype=np.float64)
+    single = arr.ndim == 1
+    pts = arr.reshape(1, 2) if single else arr.reshape(-1, 2)
+    denom = -2.0 * pts[:, 0] + 12.0 * pts[:, 1] + 3.0
+    uv = np.zeros((len(pts), 2), dtype=np.float64)
+    ok = np.abs(denom) > 1e-12
+    uv[ok, 0] = 4.0 * pts[ok, 0] / denom[ok]
+    uv[ok, 1] = 9.0 * pts[ok, 1] / denom[ok]
+    return uv[0] if single else uv
+
+
+def _signed_mesh_volume(vertices: np.ndarray, triangles: np.ndarray) -> float:
+    """封闭三角网格的散度定理精确体积（支持任意非凸多面体，单位 Lab³）。"""
+    if len(triangles) == 0:
+        return 0.0
+    v0 = vertices[triangles[:, 0]]
+    v1 = vertices[triangles[:, 1]]
+    v2 = vertices[triangles[:, 2]]
+    return float(abs(np.einsum("ij,ij->i", v0, np.cross(v1, v2)).sum()) / 6.0)
+
+
+def _rgb_cube_surface_mesh(n: int = 21) -> tuple[np.ndarray, np.ndarray]:
+    """生成单位 RGB 立方体 6 个外表面的规则一致朝向三角网格（非凸色域表面精确采样）。"""
+    t = np.linspace(0.0, 1.0, n, dtype=np.float64)
+    u, v = np.meshgrid(t, t, indexing="ij")
+    u_flat, v_flat = u.ravel(), v.ravel()
+    zeros = np.zeros_like(u_flat)
+    ones = np.ones_like(u_flat)
+
+    # 6 个面，均按外法线右手定则排列 (a, b, c)
+    faces_rgb = [
+        (ones, u_flat, v_flat, False),   # R=1 (+x)
+        (zeros, u_flat, v_flat, True),   # R=0 (-x)
+        (u_flat, ones, v_flat, True),    # G=1 (+y)
+        (u_flat, zeros, v_flat, False),  # G=0 (-y)
+        (u_flat, v_flat, ones, False),   # B=1 (+z)
+        (u_flat, v_flat, zeros, True),   # B=0 (-z)
+    ]
+
+    verts_list: list[np.ndarray] = []
+    tris_list: list[np.ndarray] = []
+    # 单面网格三角索引模板
+    ii, jj = np.meshgrid(np.arange(n - 1), np.arange(n - 1), indexing="ij")
+    i0 = (ii * n + jj).ravel()
+    i1 = ((ii + 1) * n + jj).ravel()
+    i2 = ((ii + 1) * n + (jj + 1)).ravel()
+    i3 = (ii * n + (jj + 1)).ravel()
+    tri_ccw = np.vstack([
+        np.column_stack([i0, i1, i2]),
+        np.column_stack([i0, i2, i3]),
+    ])
+    tri_cw = tri_ccw[:, [0, 2, 1]]
+
+    offset = 0
+    for r, g, b, flip in faces_rgb:
+        verts_list.append(np.column_stack([r, g, b]))
+        tris_list.append((tri_cw if flip else tri_ccw) + offset)
+        offset += n * n
+
+    return np.vstack(verts_list), np.vstack(tris_list)
+
+
 @functools.lru_cache(maxsize=32)
 def compute_gamut_volume(space: str) -> float:
-    """
-    计算指定色彩空间的色域体积（在 Lab 空间内，近似，带进程级缓存）。
-    通过对 RGB 立方体采样求体积，用于色域大小量化。
+    """计算指定 RGB 色彩空间在 CIELAB 中的精确非凸 3D 色域体积（Lab³，散度定理网格积分）。
+
+    V0.14 修复：淘汰旧版 AABB 长方体包围盒近似（误差 3-4 倍），改为 6 外表面三角化精确体积。
     """
     space = space.lower()
     if space not in _RGB_SPACES:
         raise ValueError(f"不支持的色域计算空间: {space}")
-    gamut = _sample_gamut_lab(space, n=10)
-    L_range = gamut[:, 0].max() - gamut[:, 0].min()
-    a_range = gamut[:, 1].max() - gamut[:, 1].min()
-    b_range = gamut[:, 2].max() - gamut[:, 2].min()
-    return float(L_range * a_range * b_range)
+    rgb_verts, tris = _rgb_cube_surface_mesh(n=21)
+    xyz = _rgb_batch_to_xyz(rgb_verts, space)
+    lab = np.asarray(colour.XYZ_to_Lab(xyz), dtype=np.float64)
+    return _signed_mesh_volume(lab, tris)
 
 
 @functools.lru_cache(maxsize=64)
 def gamut_coverage(target_space: str, reference_space: str = "srgb") -> float:
-    """
-    计算目标空间对参考空间（sRGB）的色域覆盖率（近似百分比，带进程级缓存）。
-    用 Lab 空间内参考空间色域点是否落入目标色域包围盒判断。
+    """计算目标空间对参考空间的精确 3D 色域覆盖率（百分比，非 AABB 盒近似）。
+
+    通过在参考空间 RGB 立方体内均匀采样并转换至目标空间 RGB，
+    严格判断每个采样点是否全部通道落入目标合法色域 [0, 1]³。
     """
     target_space = target_space.lower()
     reference_space = reference_space.lower()
     if target_space not in _RGB_SPACES or reference_space not in _RGB_SPACES:
         raise ValueError(f"不支持的色域覆盖空间: {target_space} / {reference_space}")
-    ref_gamut = _sample_gamut_lab(reference_space, n=12)
-    tgt_gamut = _sample_gamut_lab(target_space, n=30)
-
-    a_min, a_max = tgt_gamut[:, 1].min(), tgt_gamut[:, 1].max()
-    b_min, b_max = tgt_gamut[:, 2].min(), tgt_gamut[:, 2].max()
-    L_min, L_max = tgt_gamut[:, 0].min(), tgt_gamut[:, 0].max()
-
-    inside = (
-        (ref_gamut[:, 0] >= L_min) & (ref_gamut[:, 0] <= L_max)
-        & (ref_gamut[:, 1] >= a_min) & (ref_gamut[:, 1] <= a_max)
-        & (ref_gamut[:, 2] >= b_min) & (ref_gamut[:, 2] <= b_max)
-    )
+    if target_space == reference_space:
+        return 100.0
+    xs = np.linspace(0.0, 1.0, 21, dtype=np.float64)
+    r, g, b = np.meshgrid(xs, xs, xs, indexing="ij")
+    ref_rgb = np.stack([r.ravel(), g.ravel(), b.ravel()], axis=1)
+    ref_xyz = _rgb_batch_to_xyz(ref_rgb, reference_space)
+    tgt_rgb = _xyz_batch_to_rgb(ref_xyz, target_space)
+    eps = 1e-6
+    inside = np.all((tgt_rgb >= -eps) & (tgt_rgb <= 1.0 + eps), axis=1)
     return float(inside.mean() * 100.0)
 
 
@@ -392,6 +466,8 @@ __all__ = [
     "delta_e_batch",
     "delta_e_components",
     "delta_e_from_rgb",
+    "xyz_to_uv_prime",
+    "xy_to_uv_prime",
     "create_srgb_profile",
     "load_profile_from_bytes",
     "profile_to_profile",

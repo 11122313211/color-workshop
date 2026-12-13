@@ -1,5 +1,6 @@
 {
   "profile": "littlecms testbed test2.icc (CMYK/Lab)",
+  "engine": "float64_simplex_v0.14 (Kuhn 4-simplex float64 ICC evaluator + CIEDE2000 seed ranking)",
   "targets": [
     {
       "label": "中红",
@@ -8,12 +9,12 @@
         20.0,
         5.0
       ],
-      "delta_e": 0.196,
+      "delta_e": 0.067,
       "recipe": {
-        "C": 37.5,
-        "M": 76.6,
-        "Y": 51.6,
-        "K": 14.1
+        "C": 8.4,
+        "M": 64.8,
+        "Y": 30.3,
+        "K": 41.4
       },
       "converged": true
     },
@@ -24,12 +25,12 @@
         -20.0,
         -25.0
       ],
-      "delta_e": 0.196,
+      "delta_e": 0.035,
       "recipe": {
         "C": 100.0,
         "M": 6.2,
-        "Y": 6.2,
-        "K": 31.2
+        "Y": 7.0,
+        "K": 30.7
       },
       "converged": true
     },
@@ -40,12 +41,12 @@
         30.0,
         40.0
       ],
-      "delta_e": 0.344,
+      "delta_e": 0.373,
       "recipe": {
         "C": 0.0,
-        "M": 57.8,
+        "M": 57.6,
         "Y": 100.0,
-        "K": 14.1
+        "K": 14.9
       },
       "converged": true
     },
@@ -56,12 +57,12 @@
         -8.0,
         30.0
       ],
-      "delta_e": 0.064,
+      "delta_e": 0.04,
       "recipe": {
-        "C": 18.8,
-        "M": 6.2,
-        "Y": 47.7,
-        "K": 0.8
+        "C": 17.6,
+        "M": 5.1,
+        "Y": 47.2,
+        "K": 2.7
       },
       "converged": true
     },
@@ -72,11 +73,11 @@
         -80.0,
         25.0
       ],
-      "delta_e": 9.155,
+      "delta_e": 9.273,
       "recipe": {
         "C": 100.0,
         "M": 0.0,
-        "Y": 90.6,
+        "Y": 92.7,
         "K": 0.0
       },
       "converged": false

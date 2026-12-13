@@ -3,6 +3,20 @@
 from __future__ import annotations
 
 from .errors import HdrError, IccInspectError, IccParseError
+from .eval import (
+    ICC_D50_XYZ,
+    EvalIntent,
+    IccEvaluator,
+    InterpolationMethod,
+    eval_curve_1d,
+    eval_device_to_lab,
+    eval_lab_to_device,
+    evict_evaluator_cache,
+    get_evaluator,
+    interpolate_clut,
+    lab_to_xyz_d50,
+    xyz_to_lab_d50,
+)
 from .hdr import (
     CICP_TO_TRANSFER,
     HLG_A,
@@ -75,6 +89,19 @@ __all__ = [
     "IccInspectError",
     "IccParseError",
     "HdrError",
+    # float64 evaluator
+    "ICC_D50_XYZ",
+    "EvalIntent",
+    "InterpolationMethod",
+    "IccEvaluator",
+    "get_evaluator",
+    "evict_evaluator_cache",
+    "eval_device_to_lab",
+    "eval_lab_to_device",
+    "eval_curve_1d",
+    "interpolate_clut",
+    "xyz_to_lab_d50",
+    "lab_to_xyz_d50",
     # header
     "HEADER_SIZE",
     "MAGIC",

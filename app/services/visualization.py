@@ -8,7 +8,13 @@ from __future__ import annotations
 import numpy as np
 import colour
 
-from ..algorithms.core import compute_gamut_volume, convert_color, delta_e_batch, gamut_coverage
+from ..algorithms.core import (
+    compute_gamut_volume,
+    convert_color,
+    delta_e_batch,
+    gamut_coverage,
+    xy_to_uv_prime,
+)
 
 # 光谱轨迹计算结果缓存（CMF 数据固定，进程内只需计算一次）
 _spectrum_cache: list[dict] | None = None
@@ -45,21 +51,24 @@ def cie1931_spectrum() -> list[dict]:
     rgb = np.clip(rgb / maxc, 0.0, 1.0)
     rgb8 = (rgb * 255).round().astype(int)
 
+    uv = xy_to_uv_prime(xy[:, :2])
     locus = [
         {
             "wavelength": int(wl),
             "x": round(float(px), 4),
             "y": round(float(py), 4),
+            "u_prime": round(float(up), 4),
+            "v_prime": round(float(vp), 4),
             "hex": "#{:02x}{:02x}{:02x}".format(r, g, b),
         }
-        for wl, (px, py), (r, g, b) in zip(wavelengths, xy[:, :2], rgb8)
+        for wl, (px, py), (up, vp), (r, g, b) in zip(wavelengths, xy[:, :2], uv, rgb8)
     ]
     _spectrum_cache = locus
     return [dict(item) for item in locus]
 
 
 def spectrum_locus() -> dict:
-    """光谱轨迹 + 紫线（380nm 与 700nm 端点连线闭合马蹄形）。"""
+    """光谱轨迹 + 紫线（380nm 与 700nm 端点连线闭合马蹄形，含 xy 与 CIE 1976 u'v'）。"""
     locus = cie1931_spectrum()
     first, last = locus[0], locus[-1]
     return {
@@ -67,6 +76,10 @@ def spectrum_locus() -> dict:
         "purple_line": [
             [first["x"], first["y"]],
             [last["x"], last["y"]],
+        ],
+        "purple_line_uv": [
+            [first["u_prime"], first["v_prime"]],
+            [last["u_prime"], last["v_prime"]],
         ],
     }
 

@@ -22,8 +22,9 @@ from pathlib import Path
 import numpy as np
 from PIL import ImageCms
 
+from ..algorithms.core import _rgb_cube_surface_mesh, _signed_mesh_volume, xy_to_uv_prime, xyz_to_uv_prime
 from .filedb import JsonStore, MAINTENANCE_LOCK
-from .icc import IccInspectError, inspect_and_validate, parse_header
+from .icc import IccInspectError, get_evaluator, inspect_and_validate, parse_header
 
 
 class ProcessArchivedError(Exception):
@@ -373,7 +374,120 @@ _REFERENCE_GAMUTS_XY: dict[str, tuple[tuple[float, float], ...]] = {
     "adobe-rgb": ((0.6400, 0.3300), (0.2100, 0.7100), (0.1500, 0.0600)),
     "rec2020": ((0.7080, 0.2920), (0.1700, 0.7970), (0.1310, 0.0460)),
 }
+_REFERENCE_GAMUTS_UV: dict[str, np.ndarray] = {
+    k: xy_to_uv_prime(np.asarray(v, dtype=np.float64))
+    for k, v in _REFERENCE_GAMUTS_XY.items()
+}
 _SRGB_PRIMARIES_XY = _REFERENCE_GAMUTS_XY["srgb"]
+
+
+def _sample_cmyk_boundary(k: int = 9) -> np.ndarray:
+    """对 4D CMYK 超立方体的 8 个外边界超面采样（至少一通道为 0 或 1），共 8*k³ 点。"""
+    axes = np.linspace(0.0, 1.0, k, dtype=np.float64)
+    g0, g1, g2 = np.meshgrid(axes, axes, axes, indexing="ij")
+    tri = np.stack([g0.ravel(), g1.ravel(), g2.ravel()], axis=1)
+    n = len(tri)
+    faces: list[np.ndarray] = []
+    for fixed_ch in range(4):
+        other = [c for c in range(4) if c != fixed_ch]
+        for fixed_val in (0.0, 1.0):
+            pts = np.empty((n, 4), dtype=np.float64)
+            pts[:, fixed_ch] = fixed_val
+            for idx, ch in enumerate(other):
+                pts[:, ch] = tri[:, idx]
+            faces.append(pts)
+    return np.vstack(faces)
+
+
+def build_smgbd_surface(
+    boundary_labs: np.ndarray,
+    *,
+    n_alpha: int = 24,
+    n_theta: int = 16,
+) -> dict | None:
+    """Morovič 分段极大值非凸 3D 色域边界描述子（SMGBD，水密三角网格 + 精确非凸体积）。
+
+    参数:
+        boundary_labs: 色域外边界 Lab 采样点集 ``(M, 3)``。
+        n_alpha: 色相角 α ∈ [0, 2π) 划分扇区数（默认 24 = 15°/扇区）。
+        n_theta: 仰角 θ ∈ [-π/2, π/2] 划分扇区数（默认 16 = 11.25°/扇区）。
+    """
+    pts = np.asarray(boundary_labs, dtype=np.float64).reshape(-1, 3)
+    pts = pts[np.isfinite(pts).all(axis=1)]
+    if len(pts) < 16:
+        return None
+
+    center = np.mean(pts, axis=0)
+    delta = pts - center[None, :]
+    r = np.linalg.norm(delta, axis=1)
+    chroma = np.hypot(delta[:, 1], delta[:, 2])
+    alpha = np.mod(np.arctan2(delta[:, 2], delta[:, 1]), 2.0 * np.pi)
+    theta = np.arctan2(delta[:, 0], chroma)
+
+    ai = np.clip((alpha / (2.0 * np.pi) * n_alpha).astype(np.int64), 0, n_alpha - 1)
+    ti = np.clip(((theta + 0.5 * np.pi) / np.pi * n_theta).astype(np.int64), 0, n_theta - 1)
+
+    best_r = np.full((n_theta, n_alpha), -1.0, dtype=np.float64)
+    grid_pts = np.zeros((n_theta, n_alpha, 3), dtype=np.float64)
+    filled = np.zeros((n_theta, n_alpha), dtype=bool)
+
+    for idx in range(len(pts)):
+        j, i = int(ti[idx]), int(ai[idx])
+        if r[idx] > best_r[j, i]:
+            best_r[j, i] = r[idx]
+            grid_pts[j, i] = pts[idx]
+            filled[j, i] = True
+
+    if not filled.any():
+        return None
+
+    # 填补极少数空扇区（按环形 (theta, alpha) 最近邻平滑插补，确保水密闭合）
+    if not filled.all():
+        fj, fi = np.where(filled)
+        ej, ei = np.where(~filled)
+        for j, i in zip(ej, ei):
+            dj = np.abs(fj - j)
+            di = np.minimum(np.abs(fi - i), n_alpha - np.abs(fi - i))
+            nearest = int(np.argmin(dj * dj + di * di))
+            grid_pts[j, i] = grid_pts[fj[nearest], fi[nearest]]
+
+    south_pole = pts[int(np.argmin(pts[:, 0]))]
+    north_pole = pts[int(np.argmax(pts[:, 0]))]
+
+    verts = np.vstack([
+        grid_pts.reshape(n_theta * n_alpha, 3),
+        south_pole.reshape(1, 3),
+        north_pole.reshape(1, 3),
+    ])
+    south_idx = n_theta * n_alpha
+    north_idx = n_theta * n_alpha + 1
+
+    tris: list[tuple[int, int, int]] = []
+    for j in range(n_theta - 1):
+        for i in range(n_alpha):
+            inext = (i + 1) % n_alpha
+            v00 = j * n_alpha + i
+            v01 = j * n_alpha + inext
+            v10 = (j + 1) * n_alpha + i
+            v11 = (j + 1) * n_alpha + inext
+            tris.append((v00, v01, v11))
+            tris.append((v00, v11, v10))
+    for i in range(n_alpha):
+        inext = (i + 1) % n_alpha
+        tris.append((south_idx, inext, i))
+        top_row = (n_theta - 1) * n_alpha
+        tris.append((top_row + i, top_row + inext, north_idx))
+
+    tri_arr = np.asarray(tris, dtype=np.int64)
+    vol = _signed_mesh_volume(verts - center[None, :], tri_arr)
+    return {
+        "method": "smgbd",
+        "grid": {"n_alpha": n_alpha, "n_theta": n_theta},
+        "center": [round(float(v), 2) for v in center],
+        "vertices": [[round(float(x), 2), round(float(y), 2), round(float(z), 2)] for x, y, z in verts],
+        "triangles": [[int(a), int(b), int(c)] for a, b, c in tri_arr],
+        "volume_lab": round(vol, 2),
+    }
 
 # 工艺色域采样支持的 ICC 色度渲染意图（默认相对色度，读取真实测量色度表 A2B1）
 GAMUT_INTENTS: dict[str, ImageCms.Intent] = {
@@ -462,46 +576,63 @@ def sample_process_gamut(process: dict, levels: int = 6, intent: str = "relative
     icc_name = Path(str(process.get("icc_file") or "")).name
     icc_bytes = (PROFILE_DIR / icc_name).read_bytes()
     channels = process["icc_meta"]["channels"]
-    # Pillow 合法模式：GRAY 通道即 "L"（"GRAY" 不是合法图像模式）
-    in_modes = {1: ["L", "GRAY"], 3: ["RGB"], 4: ["CMYK"]}.get(channels, ["CMYK"])
-
-    prof_dev = ImageCms.getOpenProfile(io.BytesIO(icc_bytes))
-    prof_lab = ImageCms.createProfile("LAB")
-    xform = None
-    last_err: Exception | None = None
-    cms_intent = GAMUT_INTENTS[intent]
-    for in_mode in in_modes:
-        try:
-            xform = ImageCms.buildTransform(
-                prof_dev,
-                prof_lab,
-                in_mode,
-                "LAB",
-                renderingIntent=cms_intent,
-            )
-            break
-        except Exception as e:  # noqa: BLE001 —— 逐候选尝试签名
-            last_err = e
-    if xform is None:
-        raise ValueError(f"无法构建色域采样变换: {last_err}")
 
     axes = np.linspace(0.0, 1.0, levels)
     grids = np.meshgrid(*([axes] * channels), indexing="ij")
     pts = np.stack([g.ravel() for g in grids], axis=1)
-    arr = (pts * 255.0).round().astype("uint8")
-    # L 模式需 2D 数组；RGB/CMYK 为 (n,1,C)
-    shape = (-1, channels) if in_modes[0] == "L" else (-1, 1, channels)
-    img = Image.fromarray(arr.reshape(shape), mode=in_modes[0])
-    out = ImageCms.applyTransform(img, xform)
-    # PIL LAB 模式存储：L 字节 = L*2.55；a/b 字节 = int8 补码（有符号 a*/b*）
-    raw = np.asarray(out, dtype=np.uint8).reshape(-1, 3)
-    lab = np.empty(raw.shape, dtype=np.float64)
-    lab[:, 0] = raw[:, 0] / 2.55
-    lab[:, 1:] = raw[:, 1:].astype(np.int8)
+
+    precision = "float64"
+    eval_fn = None
+    try:
+        ev = get_evaluator(icc_bytes)
+        if ev.supports_forward and ev.channels == channels:
+            eval_fn = lambda arr: ev.device_to_lab(arr, intent=intent, interpolation="simplex")  # noqa: E731
+    except Exception:  # noqa: BLE001
+        eval_fn = None
+
+    if eval_fn is not None:
+        lab = eval_fn(pts)
+    else:
+        precision = "8bit_fallback"
+        in_modes = {1: ["L", "GRAY"], 3: ["RGB"], 4: ["CMYK"]}.get(channels, ["CMYK"])
+        prof_dev = ImageCms.getOpenProfile(io.BytesIO(icc_bytes))
+        prof_lab = ImageCms.createProfile("LAB")
+        xform = None
+        last_err: Exception | None = None
+        cms_intent = GAMUT_INTENTS[intent]
+        for in_mode in in_modes:
+            try:
+                xform = ImageCms.buildTransform(
+                    prof_dev,
+                    prof_lab,
+                    in_mode,
+                    "LAB",
+                    renderingIntent=cms_intent,
+                )
+                break
+            except Exception as e:  # noqa: BLE001
+                last_err = e
+        if xform is None:
+            raise ValueError(f"无法构建色域采样变换: {last_err}")
+
+        def _pil_eval(dev_pts: np.ndarray) -> np.ndarray:
+            arr8 = (np.clip(dev_pts, 0.0, 1.0) * 255.0).round().astype("uint8")
+            shape = (-1, channels) if in_modes[0] == "L" else (-1, 1, channels)
+            img = Image.fromarray(arr8.reshape(shape), mode=in_modes[0])
+            out = ImageCms.applyTransform(img, xform)
+            raw8 = np.asarray(out, dtype=np.uint8).reshape(-1, 3)
+            out_lab = np.empty(raw8.shape, dtype=np.float64)
+            out_lab[:, 0] = raw8[:, 0] / 2.55
+            out_lab[:, 1:] = raw8[:, 1:].astype(np.int8)
+            return out_lab
+
+        eval_fn = _pil_eval
+        lab = eval_fn(pts)
 
     # Lab(D50 PCS) -> XYZ(D50) -> Bradford 色适应至 XYZ(D65)，对齐 D65 白点与标准色域三角形
     d50_xy = colour.CCS_ILLUMINANTS["CIE 1931 2 Degree Standard Observer"]["D50"]
     d65_xy = colour.CCS_ILLUMINANTS["CIE 1931 2 Degree Standard Observer"]["D65"]
+    d65_uv = xy_to_uv_prime(np.asarray(d65_xy, dtype=np.float64))
     xyz_d50 = colour.Lab_to_XYZ(lab, illuminant=d50_xy)
     xyz_d65 = colour.chromatic_adaptation(
         xyz_d50,
@@ -513,7 +644,7 @@ def sample_process_gamut(process: dict, levels: int = 6, intent: str = "relative
     # 物理有效色度掩码：排除 Y≈0 暗部奇异点及非物理负 XYZ，避免 0/0 噪声拉歪凸包
     valid_mask = (xyz_d65[:, 0] >= 0.0) & (xyz_d65[:, 1] > 1e-4) & (xyz_d65[:, 2] >= 0.0)
 
-    # 保持 xy_points 与 lab_points 等长对齐；极少数负分量截零，零和全黑点归位至 D65 白点色度
+    # 保持 xy_points / uv_points 与 lab_points 等长对齐
     xyz_safe = np.maximum(xyz_d65, 0.0)
     totals = xyz_safe.sum(axis=1)
     xy = np.empty((len(xyz_safe), 2), dtype=np.float64)
@@ -524,12 +655,19 @@ def sample_process_gamut(process: dict, levels: int = 6, intent: str = "relative
     xy[~nonzero, 1] = float(d65_xy[1])
     xy = np.clip(xy, 0.0, 0.8)
 
-    # 凸包仅统计物理有效色度点，并将局部索引映射回全量 xy_points 索引
+    uv = xyz_to_uv_prime(xyz_safe)
+    uv[~nonzero, 0] = float(d65_uv[0])
+    uv[~nonzero, 1] = float(d65_uv[1])
+    uv = np.clip(uv, 0.0, 0.7)
+
+    # 凸包仅统计物理有效色度点，并将局部索引映射回全量索引
     bright = np.where(valid_mask)[0]
     hull_idx = [int(bright[i]) for i in _convex_hull_indices(xy[bright])] if len(bright) >= 3 else []
+    uv_hull_idx = [int(bright[i]) for i in _convex_hull_indices(uv[bright])] if len(bright) >= 3 else []
 
-    # 标准参考色域 xy 面积覆盖率：area(工艺凸包 ∩ 参考色域) / area(参考色域)
+    # 标准参考色域 xy 与 CIE 1976 u'v' 面积覆盖率
     coverages: dict[str, float] = {}
+    coverages_uv: dict[str, float] = {}
     if len(hull_idx) >= 3:
         hull_poly = xy[hull_idx]
         for ref_key, ref_prims in _REFERENCE_GAMUTS_XY.items():
@@ -545,12 +683,28 @@ def sample_process_gamut(process: dict, levels: int = 6, intent: str = "relative
     else:
         for ref_key in _REFERENCE_GAMUTS_XY:
             coverages[ref_key] = 0.0
+
+    if len(uv_hull_idx) >= 3:
+        uv_hull_poly = uv[uv_hull_idx]
+        for ref_key, ref_uv_poly in _REFERENCE_GAMUTS_UV.items():
+            ref_area = _polygon_area(ref_uv_poly)
+            inter = _clip_convex(uv_hull_poly, ref_uv_poly)
+            cov = (
+                _polygon_area(np.asarray(inter, dtype=np.float64)) / ref_area
+                if len(inter) >= 3 and ref_area > 0
+                else 0.0
+            )
+            coverages_uv[ref_key] = round(min(max(float(cov), 0.0), 1.0), 4)
+    else:
+        for ref_key in _REFERENCE_GAMUTS_UV:
+            coverages_uv[ref_key] = 0.0
     coverage = coverages["srgb"]
 
-    # 表面网格：Lab 空间凸包包络三角索引（scipy Qhull；GRAY 等低维色域无表面）。
-    # V0.5 再考虑非凸等值面（voxel 边界提取）。
+    # 3D 色域包络：同时提供 Qhull 凸包与真实非凸表面（RGB 6 面三角网格 / CMYK SMGBD）
     surface = None
+    surface_nonconvex = None
     volume_lab_hull = 0.0
+    volume_lab_nonconvex = 0.0
     if channels >= 3 and len(lab) >= 4:
         try:
             from scipy.spatial import ConvexHull
@@ -558,31 +712,69 @@ def sample_process_gamut(process: dict, levels: int = 6, intent: str = "relative
             ch = ConvexHull(lab)
             surface = {"triangles": [[int(a), int(b), int(c)] for a, b, c in ch.simplices]}
             volume_lab_hull = round(float(ch.volume), 2)
-        except Exception:  # noqa: BLE001 —— Qhull 退化时跳过网格，仅渲染点云
+        except Exception:  # noqa: BLE001
             surface = None
             volume_lab_hull = 0.0
 
+        try:
+            if channels == 3:
+                rgb_v, rgb_t = _rgb_cube_surface_mesh(n=15)
+                lab_v = eval_fn(rgb_v)
+                center_v = np.mean(lab_v, axis=0)
+                vol_nc = _signed_mesh_volume(lab_v - center_v[None, :], rgb_t)
+                volume_lab_nonconvex = round(float(vol_nc), 2)
+                surface_nonconvex = {
+                    "method": "device_cube",
+                    "center": [round(float(v), 2) for v in center_v],
+                    "vertices": [[round(float(a), 2), round(float(b), 2), round(float(c), 2)] for a, b, c in lab_v],
+                    "triangles": [[int(a), int(b), int(c)] for a, b, c in rgb_t],
+                    "volume_lab": volume_lab_nonconvex,
+                }
+            elif channels == 4:
+                bnd_pts = _sample_cmyk_boundary(k=min(max(levels + 2, 7), 9))
+                bnd_labs = eval_fn(bnd_pts)
+                smgbd = build_smgbd_surface(bnd_labs, n_alpha=24, n_theta=16)
+                if smgbd is not None:
+                    surface_nonconvex = smgbd
+                    volume_lab_nonconvex = float(smgbd["volume_lab"])
+        except Exception:  # noqa: BLE001
+            surface_nonconvex = None
+            volume_lab_nonconvex = 0.0
+
+    # 若凸包与非凸体积均有效，计算凸包高估比（直观反映印刷色域内凹程度）
+    convex_overestimate_ratio = None
+    if volume_lab_nonconvex > 0.0 and volume_lab_hull > 0.0:
+        convex_overestimate_ratio = round(
+            (volume_lab_hull - volume_lab_nonconvex) / volume_lab_nonconvex, 4
+        )
+
+    # 主体积字段统一输出真实 3D Lab 体积（非凸优先，退化时回退凸包，淘汰 AABB 盒估算）
+    effective_volume = volume_lab_nonconvex if volume_lab_nonconvex > 0.0 else volume_lab_hull
+
     result = {
         "xy_points": [[round(float(x), 4), round(float(y), 4)] for x, y in xy],
+        "uv_points": [[round(float(u), 4), round(float(v), 4)] for u, v in uv],
         "lab_points": [
-            [round(float(l), 1), round(float(a), 1), round(float(b), 1)]
+            [round(float(l), 2), round(float(a), 2), round(float(b), 2)]
             for l, a, b in lab
         ],
         "grid": {"levels": levels, "channels": channels},
         "intent": intent,
+        "precision": precision,
         "surface": surface,
+        "surface_nonconvex": surface_nonconvex,
         "hull": hull_idx,
+        "uv_hull": uv_hull_idx,
         "coverage_srgb": coverage,
         "coverages": coverages,
-        "volume": float(
-            (lab[:, 0].max() - lab[:, 0].min())
-            * (lab[:, 1].max() - lab[:, 1].min())
-            * (lab[:, 2].max() - lab[:, 2].min())
-        ),
+        "coverages_uv": coverages_uv,
+        "volume": float(effective_volume),
         "volume_lab_hull": volume_lab_hull,
-        "L_range": [round(float(lab[:, 0].min()), 1), round(float(lab[:, 0].max()), 1)],
-        "a_range": [round(float(lab[:, 1].min()), 1), round(float(lab[:, 1].max()), 1)],
-        "b_range": [round(float(lab[:, 2].min()), 1), round(float(lab[:, 2].max()), 1)],
+        "volume_lab_nonconvex": volume_lab_nonconvex,
+        "convex_overestimate_ratio": convex_overestimate_ratio,
+        "L_range": [round(float(lab[:, 0].min()), 2), round(float(lab[:, 0].max()), 2)],
+        "a_range": [round(float(lab[:, 1].min()), 2), round(float(lab[:, 1].max()), 2)],
+        "b_range": [round(float(lab[:, 2].min()), 2), round(float(lab[:, 2].max()), 2)],
         "sampled": int(len(lab)),
     }
     with _gamut_lock:

@@ -8,8 +8,9 @@
 编码容错链：BOM 嗅探（utf-8-sig/utf-16）→ utf-8 → cp1252 → gbk；
 结构异常不炸（逐行跳过并记入 notes），无法识别的输入抛 :class:`CgatsParseError`。
 
-色度积分自实现（CIE 1931/1964 CMF × D50/D65 SPD，380-730nm/10nm 网格），
-避免 colour-science 版本间 API 漂移；白点自检值与教科书一致（D50/2°≈96.42,100,82.49）。
+色度积分（V0.14 升级）：基于 CIE 1931/1964 原生 1nm CMF 与 CIE 15 原生 5nm SPD，
+对平滑反射率按原始网格或 5nm 公共积分网格执行梯形积分（消除 10nm 强制降采样对
+FL11 / LED 窄带尖峰的系统误差），并修复 CIELAB b* 系数严格对齐 CIE 15（200×(fY−fZ)）。
 """
 
 from __future__ import annotations
@@ -39,8 +40,8 @@ LAB_XYZ_TOL = 1.5
 #: 全条件均不一致时的拒绝阈值（转录/单位级错误的探针）
 LAB_XYZ_REJECT = 12.0
 
-_CMFS_CACHE: dict[str, np.ndarray] = {}
-_SPD_CACHE: dict[str, np.ndarray] = {}
+_CMFS_CACHE: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+_SPD_CACHE: dict[str, tuple[np.ndarray, np.ndarray]] = {}
 
 
 class CgatsParseError(ValueError):
@@ -110,28 +111,38 @@ def _to_float(token: str) -> float | None:
 
 
 # ---------------------------------------------------------------------------
-# CIE 积分（自实现，380-730nm/10nm 网格）
+# CIE 积分（原生 1nm CMF × 5nm SPD 梯形积分，保留窄带光源尖峰）
 # ---------------------------------------------------------------------------
 
 
-def _cmfs(observer: str) -> np.ndarray:
+def _cmfs_native(observer: str) -> tuple[np.ndarray, np.ndarray]:
     if observer not in _CMFS_CACHE:
         name = CMFS_2DEG if observer == "2" else CMFS_10DEG
         cmf = colour.MSDS_CMFS[name]
-        src_wl = np.asarray(cmf.wavelengths, dtype=float)
-        vals = np.asarray(cmf.values, dtype=float)
-        grid = np.stack([np.interp(WL_GRID, src_wl, vals[:, ch]) for ch in range(3)], axis=1)
-        _CMFS_CACHE[observer] = grid
+        _CMFS_CACHE[observer] = (
+            np.asarray(cmf.wavelengths, dtype=np.float64),
+            np.asarray(cmf.values, dtype=np.float64),
+        )
     return _CMFS_CACHE[observer]
 
 
-def _spd(illuminant: str) -> np.ndarray:
+def _spd_native(illuminant: str) -> tuple[np.ndarray, np.ndarray]:
     if illuminant not in _SPD_CACHE:
         sd = colour.SDS_ILLUMINANTS[illuminant]
-        src_wl = np.asarray(sd.wavelengths, dtype=float)
-        vals = np.asarray(sd.values, dtype=float)
-        _SPD_CACHE[illuminant] = np.interp(WL_GRID, src_wl, vals)
+        _SPD_CACHE[illuminant] = (
+            np.asarray(sd.wavelengths, dtype=np.float64),
+            np.asarray(sd.values, dtype=np.float64),
+        )
     return _SPD_CACHE[illuminant]
+
+
+def _integration_grid(wl: np.ndarray, spd_wl: np.ndarray) -> np.ndarray:
+    """在测量波长范围 [wl[0], wl[-1]] 内构建高精度积分网格（保留 5nm 窄带光源尖峰）。"""
+    lo, hi = float(wl[0]), float(wl[-1])
+    in_range = spd_wl[(spd_wl >= lo) & (spd_wl <= hi)]
+    if in_range.size >= 4:
+        return np.union1d(wl, in_range)
+    return wl
 
 
 def xyz_from_spectral(
@@ -139,22 +150,28 @@ def xyz_from_spectral(
     illuminant: str = "D50",
     observer: str = "2",
 ) -> list[float]:
-    """光谱反射率 → 三刺激值（k 归一化使照明体白点 Y=100）。"""
-    wl = np.asarray(sorted(spectral), dtype=float)
-    refl = np.asarray([spectral[int(w)] for w in wl], dtype=float)
+    """光谱反射率 → 三刺激值（原生高分辨率 CMF/SPD + 梯形积分，k 归一化使白点 Y=100）。"""
+    wl = np.asarray(sorted(spectral), dtype=np.float64)
+    refl = np.asarray([spectral[int(w)] for w in wl], dtype=np.float64)
     if wl.size < 4:
         raise ValueError("光谱点数不足")
-    cmf = _cmfs(observer)
-    spd = _spd(illuminant)
-    # CMF/SPD 重采样到测量网格（超界波长置 0，避免常数外推失真）
-    cmf_g = np.stack([np.interp(wl, WL_GRID, cmf[:, ch], left=0.0, right=0.0) for ch in range(3)], axis=1)
-    spd_g = np.interp(wl, WL_GRID, spd, left=0.0, right=0.0)
+    cmf_wl, cmf_vals = _cmfs_native(observer)
+    spd_wl, spd_vals = _spd_native(illuminant)
+
+    grid = _integration_grid(wl, spd_wl)
+    refl_g = np.interp(grid, wl, refl)
+    cmf_g = np.stack(
+        [np.interp(grid, cmf_wl, cmf_vals[:, ch], left=0.0, right=0.0) for ch in range(3)],
+        axis=1,
+    )
+    spd_g = np.interp(grid, spd_wl, spd_vals, left=0.0, right=0.0)
+
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        denom = float((spd_g * cmf_g[:, 1]).sum())
+        denom = float(np.trapezoid(spd_g * cmf_g[:, 1], grid))
         if not math.isfinite(denom) or denom <= 0:
             raise ValueError("光谱积分白点 Y 非正或非有限，请检查波长范围")
         k = 100.0 / denom
-        sums = (spd_g[:, None] * refl[:, None] * cmf_g).sum(axis=0)
+        sums = np.trapezoid(spd_g[:, None] * refl_g[:, None] * cmf_g, grid, axis=0)
         xyz = k * sums
     if not np.all(np.isfinite(xyz)):
         raise ValueError("光谱积分结果非有限，请检查反射率量级与数据质量")
@@ -162,14 +179,14 @@ def xyz_from_spectral(
 
 
 def lab_from_xyz(xyz, white_xyz) -> list[float]:
-    """CIE 1976 Lab（分段 f(t)），white_xyz 为积分归一化白点。"""
+    """CIE 1976 Lab（严格 CIE 15 分段 f(t)，b* = 200*(f_Y - f_Z)）。"""
     xyz = np.maximum(np.asarray(xyz, dtype=float), 1e-12)
     wn = np.maximum(np.asarray(white_xyz, dtype=float), 1e-12)
     ratios = xyz / wn
     eps = 216.0 / 24389.0
     kap = 24389.0 / 27.0
     f = np.where(ratios > eps, np.cbrt(ratios), (kap * ratios + 16.0) / 116.0)
-    return [float(116.0 * f[1] - 16.0), float(500.0 * (f[0] - f[1])), float(100.0 * (f[1] - f[2]))]
+    return [float(116.0 * f[1] - 16.0), float(500.0 * (f[0] - f[1])), float(200.0 * (f[1] - f[2]))]
 
 
 @functools.lru_cache(maxsize=32)

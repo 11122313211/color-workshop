@@ -33,12 +33,9 @@ REQUIRED_DEPS: tuple[tuple[str, str], ...] = (
     ("colour", "colour-science"),
     ("coloraide", "coloraide"),
     ("pydantic", "pydantic"),
-    ("pypdf", "pypdf"),
 )
 
-OPTIONAL_DEPS: tuple[tuple[str, str], ...] = (
-    ("pypdfium2", "pypdfium2"),
-)
+OPTIONAL_DEPS: tuple[tuple[str, str], ...] = ()
 
 # 仅探测用户本机是否安装可选外部 CLI（AGPL 工具绝不随仓分发）
 OPTIONAL_EXTERNAL_TOOLS: tuple[tuple[str, tuple[str, ...], str], ...] = (

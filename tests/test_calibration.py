@@ -67,11 +67,8 @@ def test_patch_set_integrity():
     indexes = [p["index"] for p in CAL_PATCHES]
     assert len(set(labels)) == 28 and len(set(indexes)) == 28
     assert indexes == [f"P{i:02d}" for i in range(1, 29)]
-    # 单色梯级标签与 density.parse_ink_label 兼容
-    from app.services.density import parse_ink_label
-
-    assert parse_ink_label("C100") == ("C", 100)
-    assert parse_ink_label("k75")[0] == "K"
+    # 含四色实地与 75% 阶调色块
+    assert {"C100", "M100", "Y100", "K100", "C75", "K75"} <= set(labels)
     # 双点配对映射：P 编号与标签等价
     assert CAL_INDEX_MAP["P01"] == "C100" and CAL_INDEX_MAP["P25"] == "W"
 

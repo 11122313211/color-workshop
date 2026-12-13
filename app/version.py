@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.13.0"
-PRODUCT_NAME = "色彩工坊 · 数值优化与光谱证据"
-APP_TITLE = "色彩工坊 · 工艺色彩证据平台"
-APP_DESCRIPTION = "面向印前的数值优化与光谱证据闭环：测—析—校—验—迭代端到端自动化"
+__version__ = "0.14.0"
+PRODUCT_NAME = "色彩工坊 · 印刷色彩工程闭环引擎"
+APP_TITLE = "色彩工坊 · 印刷色彩工程平台"
+APP_DESCRIPTION = "面向印刷色彩工程的输入↔输出高精度映射与小样本实测闭环引擎"

@@ -36,7 +36,7 @@ from app.services.filedb import JsonStore, interprocess_file_lock
 
 
 def test_version_single_source_of_truth(api_client):
-    assert __version__ == "0.13.0"
+    assert __version__ == "0.14.0"
     assert fastapi_app.version == __version__
     health = api_client.get("/api/health").json()
     assert health["version"] == __version__

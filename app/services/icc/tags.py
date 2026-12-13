@@ -219,7 +219,7 @@ class Lut16Tag:
 
 @dataclass(frozen=True, slots=True)
 class LutAToBTag:
-    """lutAtoBType / lutBtoAType（'mAB '/'mBA '，v4）结构摘要。"""
+    """lutAtoBType / lutBtoAType（'mAB '/'mBA '，v4）结构摘要与完整浮点评估载荷。"""
 
     kind: str
     input_channels: int
@@ -232,6 +232,11 @@ class LutAToBTag:
     clut_points: tuple[int, ...] | None
     element_types: tuple[str, ...]
     clut_precision: int | None = None
+    b_curves: tuple[CurveTag | ParaTag, ...] = ()
+    m_curves: tuple[CurveTag | ParaTag, ...] = ()
+    a_curves: tuple[CurveTag | ParaTag, ...] = ()
+    matrix: tuple[float, ...] | None = None
+    clut: tuple[int, ...] | None = None
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -450,6 +455,38 @@ def parse_mft2(chunk: bytes) -> Lut16Tag:
     )
 
 
+def _parse_embedded_curves(chunk: bytes, offset: int, count: int) -> tuple[CurveTag | ParaTag, ...]:
+    """解析 mAB/mBA 内部连续 4 字节对齐的 curv / para 曲线序列。"""
+    if offset <= 0 or count <= 0 or offset >= len(chunk):
+        return ()
+    curves: list[CurveTag | ParaTag] = []
+    pos = offset
+    for _ in range(count):
+        if pos + 12 > len(chunk):
+            return ()
+        sig = chunk[pos : pos + 4]
+        if sig == b"curv":
+            (n_entries,) = struct.unpack_from(">I", chunk, pos + 8)
+            raw_len = 12 + 2 * n_entries
+            if pos + raw_len > len(chunk):
+                return ()
+            curves.append(parse_curv(chunk[pos : pos + raw_len]))
+            pos += (raw_len + 3) & ~3
+        elif sig == b"para":
+            (ftype,) = struct.unpack_from(">H", chunk, pos + 8)
+            n_params = _PARA_PARAM_COUNT.get(ftype)
+            if n_params is None:
+                return ()
+            raw_len = 12 + 4 * n_params
+            if pos + raw_len > len(chunk):
+                return ()
+            curves.append(parse_para(chunk[pos : pos + raw_len]))
+            pos += (raw_len + 3) & ~3
+        else:
+            return ()
+    return tuple(curves)
+
+
 def parse_mab(chunk: bytes) -> LutAToBTag:
     if len(chunk) < 32:
         raise ValueError(f"mAB/mBA 数据不足：{len(chunk)} < 32")
@@ -463,10 +500,44 @@ def parse_mab(chunk: bytes) -> LutAToBTag:
 
     clut_points: tuple[int, ...] | None = None
     clut_precision: int | None = None
+    clut_data: tuple[int, ...] | None = None
     if has_clut and clut_off + in_ch <= len(chunk):
         clut_points = tuple(chunk[clut_off : clut_off + in_ch])
-        if clut_off + in_ch + 1 <= len(chunk):
-            clut_precision = {1: 8, 2: 16}.get(chunk[clut_off + in_ch])
+        # ICC.1:2022 Clause 10.10: CLUT 头固定 20 字节（16B grid + 1B precision + 3B pad）
+        if clut_off + 20 <= len(chunk) and chunk[clut_off + 16] in (1, 2):
+            clut_precision = 8 if chunk[clut_off + 16] == 1 else 16
+            data_start = clut_off + 20
+        elif clut_off + in_ch + 1 <= len(chunk) and chunk[clut_off + in_ch] in (1, 2):
+            # 兼容精简测试片段布局（紧跟 in_ch 后的精度字节）
+            clut_precision = 8 if chunk[clut_off + in_ch] == 1 else 16
+            data_start = clut_off + 20
+        else:
+            data_start = clut_off + 20
+
+        if clut_precision in (8, 16) and clut_points and all(p >= 1 for p in clut_points):
+            n_entries = 1
+            for p in clut_points:
+                n_entries *= p
+            n_entries *= out_ch
+            elem_bytes = 1 if clut_precision == 8 else 2
+            if data_start + n_entries * elem_bytes <= len(chunk):
+                if clut_precision == 8:
+                    clut_data = tuple(chunk[data_start : data_start + n_entries])
+                else:
+                    clut_data = struct.unpack_from(f">{n_entries}H", chunk, data_start)
+
+    matrix_vals: tuple[float, ...] | None = None
+    if has_matrix and mat_off + 48 <= len(chunk):
+        matrix_vals = tuple(_s15_fixed16(v) for v in struct.unpack_from(">12i", chunk, mat_off))
+
+    # mAB: A(in_ch) -> CLUT -> M(out_ch) -> Matrix -> B(out_ch)
+    # mBA: B(in_ch) -> Matrix -> M(in_ch) -> CLUT -> A(out_ch)
+    b_count = out_ch if kind == "AtoB" else in_ch
+    m_count = out_ch if kind == "AtoB" else in_ch
+    a_count = in_ch if kind == "AtoB" else out_ch
+    b_curves = _parse_embedded_curves(chunk, b_off, b_count) if has_b else ()
+    m_curves = _parse_embedded_curves(chunk, m_off, m_count) if has_m else ()
+    a_curves = _parse_embedded_curves(chunk, a_off, a_count) if has_a else ()
 
     element_types: list[str] = []
     for role, present, off in (
@@ -496,6 +567,11 @@ def parse_mab(chunk: bytes) -> LutAToBTag:
         clut_points=clut_points,
         clut_precision=clut_precision,
         element_types=tuple(element_types),
+        b_curves=b_curves,
+        m_curves=m_curves,
+        a_curves=a_curves,
+        matrix=matrix_vals,
+        clut=clut_data,
     )
 
 

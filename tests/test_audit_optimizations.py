@@ -22,9 +22,6 @@ from app.services.measurement_qa import grade_session
 from app.services.measurements import MeasurementStore, _icc_paper_white
 from app.services.processes import ProcessStore
 from app.services.recipe import RecipeStore, _build_forward, predict_recipe
-from app.services.signoffs import SignoffStore
-from app.models.schemas import CorrectionRequest
-from app.services.store import DeviceStore, run_correction
 
 
 # ---------- 1. 存储并发、NaN 拒绝与异常隔离 ----------
@@ -130,30 +127,18 @@ def test_cmyk_unsupported_returns_422(api_client):
     assert r2.status_code == 422
 
 
-def test_recipe_predict_with_device_bias_matches_forward(cmyk_icc):
-    """传入 device_bias 时，predict_recipe 返回的 predicted_lab 必须与 forward(recipe) 一致。"""
+def test_recipe_predict_with_device_bias_matches_effective_forward(cmyk_icc):
+    """传入 device_bias 时，predicted_lab 必须与物理补偿正向模型 forward(clip(recipe - bias)) 一致。"""
     target = [55.0, 15.0, -10.0]
-    bias = [0.05, -0.03, 0.02, 0.0]
-    res = predict_recipe(cmyk_icc, "CMYK", target, device_bias=bias, tolerance=2.0)
+    bias = np.array([0.05, -0.03, 0.02, 0.0], dtype=np.float64)
+    res = predict_recipe(cmyk_icc, "CMYK", target, device_bias=bias.tolist(), tolerance=2.0)
     fwd = _build_forward(cmyk_icc, 4)
-    vals = [res["recipe"][ch] / 100.0 for ch in ("C", "M", "Y", "K")]
-    recomputed = fwd(np.array([vals], dtype=np.float64))[0]
+    vals = np.array([res["recipe"][ch] / 100.0 for ch in ("C", "M", "Y", "K")], dtype=np.float64)
+    eff_in = np.clip(vals - bias, 0.0, 1.0)
+    recomputed = fwd(eff_in.reshape(1, 4))[0]
     assert np.allclose(res["predicted_lab"], recomputed, atol=0.15)
     expected_de = delta_e(target, recomputed)
     assert abs(res["delta_e"] - expected_de) < 0.15
-
-
-def test_store_run_correction_matrix_orientation():
-    """run_correction 矩阵乘法方向正确，校正后 ΔE 显著收敛并接近 0。"""
-    req = CorrectionRequest(
-        device_id="dev-1",
-        measured_rgb=(180.0, 90.0, 60.0),
-        target_rgb=(160.0, 120.0, 80.0),
-    )
-    res = run_correction(DeviceStore(), req)
-    assert res.delta_e_before > 5.0
-    assert res.delta_e_after < 0.05
-    assert res.converged is True
 
 
 # ---------- 3. ICC 纸白检查、复测 QA 与 CGATS 解析 ----------
@@ -249,26 +234,6 @@ def test_evaluation_rejects_bool_and_non_int_float():
 
 
 # ---------- 5. API 门禁、中文下载头、漂移公式与校准幂等 ----------
-
-
-def test_orphaned_signoff_is_read_only(api_client, process_factory):
-    """孤儿签样禁止流转与删除（返回 409）。"""
-    proc = process_factory("孤儿签样测试工艺")
-    store = SignoffStore()
-    rec = store.create(proc, title="测试签样", created_by="tester")
-    # 模拟工艺永久删除后签样被标为 orphaned
-    store._store.mutate_key(rec["id"], lambda r: {**r, "orphaned_at": "2026-04-01T00:00:00"})
-    try:
-        r_trans = api_client.post(
-            f"/api/signoffs/{rec['id']}/submit",
-            json={"actor": "boss"},
-        )
-        assert r_trans.status_code == 409
-
-        r_del = api_client.delete(f"/api/signoffs/{rec['id']}")
-        assert r_del.status_code == 409
-    finally:
-        store._store.delete(rec["id"])
 
 
 def test_chinese_icc_download_and_missing_icc_409(api_client, process_factory):

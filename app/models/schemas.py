@@ -37,87 +37,7 @@ class DeltaEMethod(str, Enum):
 
 
 # ---------------------------------------------------------------------------
-# 设备管理
-# ---------------------------------------------------------------------------
-
-class DeviceCreate(BaseModel):
-    name: str
-    model: str = ""
-    space: str = "srgb"
-    description: str = ""
-
-
-class DeviceOut(BaseModel):
-    id: str
-    name: str
-    model: str
-    space: str
-    description: str
-    calibrated: bool = False
-    profile_created: bool = False
-
-
-class DeviceUpdate(BaseModel):
-    name: Optional[str] = None
-    model: Optional[str] = None
-    space: Optional[str] = None
-    description: Optional[str] = None
-    calibrated: Optional[bool] = None
-
-
-# ---------------------------------------------------------------------------
-# 测量与采集
-# ---------------------------------------------------------------------------
-
-class Measurement(BaseModel):
-    """单次测量记录。"""
-    device_id: str
-    rgb: tuple[float, float, float] = Field(..., description="测量得到的 RGB 值")
-    space: str = "srgb"
-    conditions_ok: bool = True
-    note: str = ""
-
-
-class MeasurementOut(BaseModel):
-    id: str
-    device_id: str
-    rgb: list[float]
-    space: str
-    lab: list[float]
-    conditions_ok: bool
-    note: str
-
-
-# ---------------------------------------------------------------------------
-# 色卡识别与标定
-# ---------------------------------------------------------------------------
-
-class ColorCheckerDetectRequest(BaseModel):
-    image_bytes: str = Field(..., max_length=MAX_B64_CHARS, description="base64 编码的图像")
-    expected_patches: int = Field(24, ge=1, le=256)
-    space: str = "srgb"
-
-
-class ColorCheckerPatch(BaseModel):
-    index: int
-    x: float
-    y: float
-    width: float
-    height: float
-    rgb: list[float]
-    lab: list[float]
-
-
-class ColorCheckerDetectResult(BaseModel):
-    detected: bool
-    patches_found: int
-    patches: list[ColorCheckerPatch]
-    profile_ready: bool
-    quality: float = Field(..., description="识别质量评分 0-100")
-
-
-# ---------------------------------------------------------------------------
-# 色彩转换
+# 色彩转换与 ΔE 检测
 # ---------------------------------------------------------------------------
 
 class ConvertRequest(BaseModel):
@@ -132,33 +52,6 @@ class ConvertResponse(BaseModel):
     from_space: str
     to_space: str
 
-
-# ---------------------------------------------------------------------------
-# 智能校正 / Profile 生成
-# ---------------------------------------------------------------------------
-
-class CorrectionRequest(BaseModel):
-    device_id: str
-    measured_rgb: tuple[float, float, float]
-    target_rgb: tuple[float, float, float]
-    space: str = "srgb"
-    method: DeltaEMethod = DeltaEMethod.cie2000
-    tolerance: float = Field(2.0, gt=0.0, le=100.0)
-
-
-class CorrectionResponse(BaseModel):
-    device_id: str
-    correction_matrix: list[list[float]]
-    delta_e_before: float
-    delta_e_after: float
-    converged: bool
-    iterations: int
-    status: str
-
-
-# ---------------------------------------------------------------------------
-# ΔE 检测
-# ---------------------------------------------------------------------------
 
 class DeltaERequest(BaseModel):
     rgb1: tuple[float, float, float]
@@ -184,81 +77,21 @@ class LabDeltaERequest(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# 闭环验证与迭代
-# ---------------------------------------------------------------------------
-
-class ClosedLoopRequest(BaseModel):
-    device_id: str
-    target_rgb: tuple[float, float, float]
-    initial_measured_rgb: tuple[float, float, float]
-    space: str = "srgb"
-    method: DeltaEMethod = DeltaEMethod.cie2000
-    tolerance: float = Field(2.0, gt=0.0, le=100.0)
-    max_iterations: int = Field(10, ge=1, le=50)
-
-
-class LoopIteration(BaseModel):
-    iteration: int
-    measured_rgb: list[float]
-    delta_e: float
-    correction_applied: list[float]
-    converged: bool
-
-
-class ClosedLoopResponse(BaseModel):
-    device_id: str
-    target_rgb: list[float]
-    converged: bool
-    iterations: list[LoopIteration]
-    final_delta_e: float
-    iterations_used: int
-
-
-# ---------------------------------------------------------------------------
 # 色域可视化
 # ---------------------------------------------------------------------------
-
-class GamutInfo(BaseModel):
-    space: str
-    volume: float
-    coverage_vs_srgb: float
-
-
-class GamutCoverageRequest(BaseModel):
-    target_space: str
-    reference_space: str = "srgb"
-
-
-class CIE1931Point(BaseModel):
-    x: float
-    y: float
-    label: str = ""
-
 
 class GamutVisualizationResponse(BaseModel):
     spaces: list[str]
     volumes: dict[str, float]
     coverages: dict[str, float]
-    cie_spectrum: list[dict] = Field(..., description="CIE 1931 光谱轨迹点（wavelength/x/y/hex）")
+    cie_spectrum: list[dict] = Field(..., description="CIE 1931 光谱轨迹点（wavelength/x/y/u_prime/v_prime/hex）")
     gamut_polygons: dict[str, list[list[float]]]
 
 
 class SpectrumLocusResponse(BaseModel):
     locus: list[dict]
     purple_line: list[list[float]]
-
-
-# ---------------------------------------------------------------------------
-# 工作流
-# ---------------------------------------------------------------------------
-
-class WorkflowRun(BaseModel):
-    id: str
-    device_id: str
-    type: str
-    status: str
-    result: dict
-    created_at: str
+    purple_line_uv: list[list[float]] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -271,15 +104,11 @@ class ProcessOut(BaseModel):
     paper: str = ""
     ink: str = ""
     notes: str = ""
-    #: V0.10：ISO 13655 观测条件类别；空串表示未登记（旧工艺默认值）
     measurement_condition: str = ""
     icc_size: int = 0
     icc_original_name: str = ""
     icc_meta: dict = {}
     created_at: str = ""
-    #: V0.10：最近护照的轻量摘要（由路由按需注入，旧数据可为空）
-    passport_summary: Optional[dict] = None
-    #: V0.11：归档生命周期；空 archived_at 表示 active（旧数据默认 active）
     archived_at: Optional[str] = None
     archive_reason: Optional[str] = None
     archived_by: Optional[str] = None
@@ -368,13 +197,6 @@ class RecipeVerifyResponse(BaseModel):
 class PreflightRequest(BaseModel):
     image_b64: Optional[str] = Field(None, max_length=MAX_B64_CHARS)
     filename: str = ""
-    # P0-#2 跨项目打通：支持直接消费 PrintGuard Pro 导出的机读 JSON 报告、校验工艺护照指纹与查询专色色域
-    printguard_report: Optional[dict] = None
-    process_id: str = ""
-    passport_hash: str = ""
-    expected_icc_sha256: str = ""
-    spot_colors: Optional[list] = None
-    spot_tolerance: float = Field(2.0, gt=0.0, le=20.0)
 
 
 class PreflightIssue(BaseModel):
@@ -393,23 +215,12 @@ class PreflightReport(BaseModel):
     dominant_colors: list[str] = []
     issues: list[PreflightIssue] = []
     status: str = "pass"
-    # V0.4 PDF 预检扩展（图像预检时均为缺省）
-    pages: Optional[int] = None
-    pdf: Optional[dict] = None
-    thumbnail_b64: Optional[str] = None
-    # 渲染验证防线（仅 PDF 预检返回，含 verified/warning/rejected 分级）
-    render_check: Optional[str] = None
-    render_verification: Optional[dict] = None
-    # P0-#2 跨项目打通：工艺护照指纹门禁、专色色域核验与 PrintGuard 摘要
-    passport_gate: Optional[dict] = None
-    spot_check: Optional[dict] = None
-    printguard_summary: Optional[dict] = None
 
 
 class SpotCheckRequest(BaseModel):
     process_id: str
-    spots: list = Field(default_factory=list, max_length=64, description="专色名或 {name, lab?, cmyk?, rgb?, hex?} 列表")
-    tolerance: float = Field(2.0, gt=0.0, le=20.0, description="色域内判定 ΔE₀₀ 容差（默认 2.0）")
+    spots: list = Field(default_factory=list, max_length=64, description="专色名或 {name, lab?, cmyk?, rgb?, hex?, spectral?} 列表")
+    tolerance: float = Field(2.0, gt=0.0, le=20.0, description="色域内判定 ΔE00 容差（默认 2.0）")
 
 
 class SpotCheckResponse(BaseModel):
@@ -417,7 +228,6 @@ class SpotCheckResponse(BaseModel):
     process_name: str = ""
     device_space: str = ""
     icc_sha256: str = ""
-    passport_summary: Optional[dict] = None
     tolerance: float = 2.0
     verdict: str = "verified"
     summary: dict = {}
@@ -440,21 +250,6 @@ class FileConvertResponse(BaseModel):
     source_profile: str = ""
     softproof: dict = {}
     gamut_warning: dict = {}
-
-
-# V0.9 P0-2 · PDF/X-4 结构封装 + 渲染后验证防线
-class FilePdfxResponse(BaseModel):
-    file_b64: str
-    filename: str
-    mode: str
-    status: str = "pass"
-    compliant: bool = True
-    render_check: str = "ok"
-    render_verification: dict = {}
-    checks: list[PreflightIssue] = []
-    output_intent: dict = {}
-    pages: int = 0
-    notes: list[str] = []
 
 
 # V0.9 P0-4 · 显示器档案与软打样门禁
@@ -499,66 +294,9 @@ class DisplayUpdateRequest(BaseModel):
     targets: Optional[dict] = None
 
 
-# V0.9 签样工作流（P0-3）
-class SignoffCreateRequest(BaseModel):
-    process_id: str
-    title: str = ""
-    job_no: str = ""
-    created_by: str = ""
-    evidence: dict = {}
-    #: V0.10：可选关联工艺护照；缺省时保持 V0.9 的 ICC 指纹门禁语义
-    passport_id: str = ""
-    passport_hash: str = ""
-
-
-class SignoffActionRequest(BaseModel):
-    actor: str = ""
-    note: str = ""
-
-
 # ---------------------------------------------------------------------------
-# V0.10 工艺护照 / 光谱同色异谱
+# 光谱同色异谱
 # ---------------------------------------------------------------------------
-
-class PassportWarning(BaseModel):
-    code: str
-    level: str = "warning"
-    message: str
-
-
-class PassportSummary(BaseModel):
-    passport_id: str
-    version: int
-    passport_hash: str
-    generated_at: str = ""
-    status: str = "incomplete"
-    status_label: str = ""
-    warnings: int = 0
-    spectral_risk: Optional[str] = None
-
-
-class PassportOut(BaseModel):
-    id: str
-    process_id: str
-    version: int
-    passport_hash: str
-    generated_at: str
-    created: bool = False
-    process: dict = {}
-    evidence: dict = {}
-    warnings: list[PassportWarning] = []
-    status: str = "incomplete"
-    status_label: str = ""
-    status_reasons: list[PassportWarning] = []
-
-
-class PassportExport(BaseModel):
-    passport_id: str
-    version: int
-    format: str
-    filename: str
-    content: str
-
 
 class SpectralMetamerismRequest(BaseModel):
     spectral_a: dict[str, float] = Field(..., description="样本 A：波长(nm) -> 反射率")

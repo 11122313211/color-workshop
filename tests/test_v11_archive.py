@@ -12,10 +12,8 @@ from app.services.compensation import CompensationStore
 from app.services.evaluations import EvaluationStore
 from app.services.filedb import JsonStore
 from app.services.measurements import MeasurementStore
-from app.services.passport import PassportStore
 from app.services.processes import DATA_DIR, PROFILE_DIR, ProcessStore
 from app.services.recipe import RecipeStore
-from app.services.signoffs import SignoffStore
 
 pytestmark = pytest.mark.api
 
@@ -88,20 +86,16 @@ def _seed_dependencies(proc: dict) -> dict:
         [0.0, 0.0, 0.0, 0.0],
         [0.01, -0.01, 0.0, 0.0],
     )
-    passport, _ = PassportStore().create(proc)
     session = MeasurementStore().create_session(
         "V0.11 归档测试仪", calibrated_at="2026-01-01T08:00:00", process_id=pid
     )
     evaluation = EvaluationStore().create_evaluation("book", "V0.11 归档评价", pid)
-    signoff = SignoffStore().create(proc, evidence={"file_name": "archive-proof.pdf"})
     return {
         "recipe": recipe,
         "compensation": comp,
         "calibration": calibration,
-        "passport": passport,
         "session": session,
         "evaluation": evaluation,
-        "signoff": signoff,
     }
 
 
@@ -109,7 +103,6 @@ def _cleanup_side_records(pid: str) -> None:
     RecipeStore().remove_process(pid)
     CompensationStore().reset(pid)
     CalibrationStore().remove_process(pid)
-    PassportStore().remove_process(pid)
     for session in MeasurementStore().list_sessions():
         if session.get("process_id") == pid:
             MeasurementStore().delete_session(session["id"])
@@ -117,10 +110,6 @@ def _cleanup_side_records(pid: str) -> None:
     for eid, doc in list(evaluations.all().items()):
         if doc.get("process_id") == pid:
             evaluations.delete(eid)
-    signoffs = JsonStore(DATA_DIR / "signoffs.json")
-    for sid, doc in list(signoffs.all().items()):
-        if doc.get("process_id") == pid:
-            signoffs.delete(sid)
 
 
 def _dependency_count(payload: dict, key: str) -> int:
@@ -218,12 +207,11 @@ def test_archived_metadata_recipe_and_passport_writes_blocked(
                 json={"recipe_id": recipe["id"], "measured_lab": [50.1, 20.0, 5.0]},
             )
         )
-        _archived_error(api_client.post(f"/api/processes/{pid}/passport"))
     finally:
         _cleanup_side_records(pid)
 
 
-def test_archived_qc_evaluation_and_signoff_writes_blocked(
+def test_archived_qc_and_evaluation_writes_blocked(
     api_client, process_factory
 ):
     proc = process_factory("V0.11 只读证据")
@@ -232,7 +220,6 @@ def test_archived_qc_evaluation_and_signoff_writes_blocked(
         "V0.11 只读测试仪", calibrated_at="2026-01-01T08:00:00", process_id=pid
     )
     evaluation = EvaluationStore().create_evaluation("book", "只读评价", pid)
-    signoff = SignoffStore().create(proc, evidence={"file_name": "readonly-proof.pdf"})
     measurement = b"INSTRUMENTATION\t\"Probe\"\nNUMBER_OF_SETS\t1\nBEGIN_DATA\n1\tA\t1\nEND_DATA\n"
     try:
         _archive(api_client, pid)
@@ -263,22 +250,6 @@ def test_archived_qc_evaluation_and_signoff_writes_blocked(
                 json={"颜色无明显偏色": 5},
             )
         )
-        _archived_error(
-            api_client.post(
-                "/api/signoffs",
-                json={
-                    "process_id": pid,
-                    "title": "不应创建",
-                    "evidence": {"file_name": "blocked.pdf"},
-                },
-            )
-        )
-        _archived_error(
-            api_client.post(
-                f"/api/signoffs/{signoff['id']}/submit",
-                json={"actor": "设计"},
-            )
-        )
         assert MeasurementStore().get_session(session["id"]) is not None
     finally:
         _cleanup_side_records(pid)
@@ -289,8 +260,6 @@ def test_archived_file_operations_blocked(api_client, process_factory):
     pid = proc["id"]
     png = io.BytesIO()
     Image.new("RGB", (32, 32), (180, 130, 85)).save(png, format="PNG")
-    pdf = io.BytesIO()
-    Image.new("RGB", (64, 64), (120, 60, 160)).save(pdf, format="PDF")
     import base64
 
     png_b64 = base64.b64encode(png.getvalue()).decode()
@@ -306,36 +275,21 @@ def test_archived_file_operations_blocked(api_client, process_factory):
                 },
             )
         )
-        _archived_error(
-            api_client.post(
-                "/api/files/pdfx",
-                params={"process_id": pid, "filename": "blocked.pdf", "strict": "0"},
-                content=pdf.getvalue(),
-                headers={"Content-Type": "application/pdf"},
-            )
-        )
     finally:
         _cleanup_side_records(pid)
 
 
-def test_archived_reads_gamut_and_passport_versions_available(
+def test_archived_reads_gamut_and_icc_available(
     api_client, process_factory
 ):
     proc = process_factory("V0.11 归档可读")
     pid = proc["id"]
     try:
-        passport, _ = PassportStore().create(proc)
         _archive(api_client, pid)
 
         assert _body(api_client.get(f"/api/processes/{pid}"))["id"] == pid
         gamut = _body(api_client.get(f"/api/processes/{pid}/gamut?levels=3"))
         assert gamut["sampled"] == 3 ** 4
-        versions = api_client.get(f"/api/processes/{pid}/passport/versions")
-        assert versions.status_code == 200, versions.text
-        assert any(row["version"] == passport["version"] for row in versions.json())
-        latest = api_client.get(f"/api/processes/{pid}/passport")
-        assert latest.status_code == 200, latest.text
-        assert latest.json()["version"] == passport["version"]
         icc = api_client.get(f"/api/processes/{pid}/icc")
         assert icc.status_code == 200 and icc.content
     finally:
@@ -373,10 +327,8 @@ def test_dependencies_counts_and_blockers(api_client, process_factory):
             "recipes",
             "compensation",
             "calibrations",
-            "passports",
             "measurement_sessions",
             "evaluations",
-            "signoffs",
         ):
             assert _dependency_count(deps, key) >= 1, (key, deps)
         assert "blockers" in deps
@@ -385,7 +337,7 @@ def test_dependencies_counts_and_blockers(api_client, process_factory):
         _cleanup_side_records(pid)
 
 
-def test_permanent_cleanup_counts_detaches_and_orphans(api_client, process_factory):
+def test_permanent_cleanup_counts_and_detaches(api_client, process_factory):
     proc = process_factory("V0.11 永久清理")
     pid = proc["id"]
     deps = _seed_dependencies(proc)
@@ -404,16 +356,13 @@ def test_permanent_cleanup_counts_detaches_and_orphans(api_client, process_facto
         assert result["deleted"]["recipes"] == 1
         assert result["deleted"]["compensation"] == 1
         assert result["deleted"]["calibrations"] == 1
-        assert result["deleted"]["passports"] == 1
         assert result["detached"]["measurement_sessions"] == 1
         assert result["detached"]["evaluations"] == 1
-        assert result["orphaned"]["signoffs"] == 1
         assert api_client.get(f"/api/processes/{pid}").status_code == 404
         assert not icc_path.exists()
         assert RecipeStore().get(deps["recipe"]["id"]) is None
         assert CompensationStore().get(pid) is None
         assert CalibrationStore().list_for_process(pid) == []
-        assert PassportStore().list_versions(pid) == []
 
         session = MeasurementStore().get_session(deps["session"]["id"])
         assert session is not None
@@ -426,51 +375,5 @@ def test_permanent_cleanup_counts_detaches_and_orphans(api_client, process_facto
         assert evaluation.get("process_id") in ("", None)
         assert evaluation.get("detached_from_process") == pid
         assert evaluation.get("detached_at")
-
-        signoff = SignoffStore().get(deps["signoff"]["id"])
-        assert signoff is not None
-        assert signoff.get("orphaned_at")
-        assert signoff.get("orphan_reason")
-    finally:
-        _cleanup_side_records(pid)
-
-
-def test_archived_gate_and_manifest(api_client, process_factory):
-    proc = process_factory("V0.11 归档门禁")
-    pid = proc["id"]
-    try:
-        signoff = _body(
-            api_client.post(
-                "/api/signoffs",
-                json={
-                    "process_id": pid,
-                    "title": "归档前放行",
-                    "evidence": {"file_name": "gate-proof.pdf"},
-                },
-            )
-        )
-        _body(
-            api_client.post(
-                f"/api/signoffs/{signoff['id']}/submit", json={"actor": "设计"}
-            )
-        )
-        _body(
-            api_client.post(
-                f"/api/signoffs/{signoff['id']}/approve", json={"actor": "客户"}
-            )
-        )
-        assert _body(
-            api_client.get(f"/api/signoffs/gate?process_id={pid}")
-        )["allowed"] is True
-
-        _archive(api_client, pid)
-        gate = _body(api_client.get(f"/api/signoffs/gate?process_id={pid}"))
-        assert gate["allowed"] is False
-        assert gate["reason"] == "process_archived"
-        manifest = api_client.get(
-            f"/api/signoffs/release-manifest?process_id={pid}"
-        )
-        assert manifest.status_code == 409, manifest.text
-        assert ProcessStore().get(pid) is not None
     finally:
         _cleanup_side_records(pid)

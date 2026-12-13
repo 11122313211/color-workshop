@@ -21,25 +21,17 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import get_settings
 from .routers import (
-    router_closed_loop,
-    router_color_checker,
     router_convert,
-    router_correction,
     router_delta_e,
-    router_devices,
     router_displays,
     router_files,
     router_icc,
-    router_measurements,
-    router_passports,
     router_processes,
     router_qc,
     router_recipes,
-    router_signoffs,
     router_spectral,
     router_system,
     router_visualization,
-    router_workflow,
 )
 from .routers.integrity import router as router_integrity
 from .version import APP_DESCRIPTION, APP_TITLE, __version__
@@ -147,21 +139,13 @@ app.include_router(router_processes)
 app.include_router(router_recipes)
 app.include_router(router_files)
 app.include_router(router_qc)
-app.include_router(router_signoffs)
 app.include_router(router_displays)
-app.include_router(router_passports)
 app.include_router(router_spectral)
 app.include_router(router_icc)
 app.include_router(router_integrity)
-app.include_router(router_devices)
-app.include_router(router_measurements)
-app.include_router(router_color_checker)
 app.include_router(router_convert)
-app.include_router(router_correction)
 app.include_router(router_delta_e)
-app.include_router(router_closed_loop)
 app.include_router(router_visualization)
-app.include_router(router_workflow)
 
 # 静态文件（前端页面）
 _static_dir = Path(__file__).parent.parent / "static"

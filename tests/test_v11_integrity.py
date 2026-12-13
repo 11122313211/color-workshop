@@ -15,10 +15,8 @@ from app.services.calibration_history import CalibrationStore
 from app.services.compensation import CompensationStore
 from app.services.evaluations import EvaluationStore
 from app.services.measurements import MeasurementStore
-from app.services.passport import PassportStore
 from app.services.processes import DATA_DIR, PROFILE_DIR
 from app.services.recipe import RecipeStore
-from app.services.signoffs import SignoffStore
 
 pytestmark = pytest.mark.api
 
@@ -27,10 +25,8 @@ STORE_FILES = (
     "recipes.json",
     "compensations.json",
     "calibrations.json",
-    "passports.json",
     "measurements.json",
     "evaluations.json",
-    "signoffs.json",
 )
 
 
@@ -113,7 +109,6 @@ def integrity_seed(api_client, process_factory, cmyk_icc):
         [0.0, 0.0, 0.0, 0.0],
         [0.01, 0.0, 0.0, 0.0],
     )
-    passport, _ = PassportStore().create(fake)
     session = MeasurementStore().create_session(
         "V0.11 孤儿测量仪",
         calibrated_at="2026-01-01T08:00:00",
@@ -122,7 +117,6 @@ def integrity_seed(api_client, process_factory, cmyk_icc):
     evaluation = EvaluationStore().create_evaluation(
         "book", "V0.11 孤儿评价", orphan_pid
     )
-    signoff = SignoffStore().create(fake, evidence={"file_name": "orphan-proof.pdf"})
 
     unused = PROFILE_DIR / f"orphan_{uuid.uuid4().hex[:10]}.icc"
     unused.write_bytes(cmyk_icc)
@@ -133,24 +127,18 @@ def integrity_seed(api_client, process_factory, cmyk_icc):
         "orphan_pid": orphan_pid,
         "recipe": recipe,
         "calibration": calibration,
-        "passport": passport,
         "session": session,
         "evaluation": evaluation,
-        "signoff": signoff,
         "unused_icc": unused,
     }
 
     RecipeStore().remove_process(orphan_pid)
     CompensationStore().reset(orphan_pid)
     CalibrationStore().remove_process(orphan_pid)
-    PassportStore().remove_process(orphan_pid)
     if MeasurementStore().get_session(session["id"]):
         MeasurementStore().delete_session(session["id"])
     if EvaluationStore().get(evaluation["id"]):
         EvaluationStore().delete_evaluation(evaluation["id"])
-    signoff_store = SignoffStore()
-    if signoff_store.get(signoff["id"]):
-        signoff_store._store.delete(signoff["id"])
     unused.unlink(missing_ok=True)
     orphaned = DATA_DIR / "orphaned_icc" / unused.name
     orphaned.unlink(missing_ok=True)
@@ -166,13 +154,8 @@ def test_integrity_report_identifies_every_orphan_kind(api_client, integrity_see
     assert integrity_seed["calibration"]["id"] in text
     assert integrity_seed["session"]["id"] in text
     assert integrity_seed["evaluation"]["id"] in text
-    assert integrity_seed["signoff"]["id"] in text
     assert integrity_seed["referenced_icc"] in text
     assert integrity_seed["unused_icc"].name in text
-    assert any(
-        item["process_id"] == integrity_seed["orphan_pid"]
-        for item in details["orphan_passports"]
-    )
     assert any(
         item["process_id"] == integrity_seed["orphan_pid"]
         for item in details["orphan_compensations"]
@@ -189,14 +172,12 @@ def test_integrity_dry_run_does_not_write(api_client, integrity_seed):
     assert before == after
     assert preview.get("dry_run") is True
     assert preview["planned"]["deleted"]["recipes"] >= 1
-    assert preview["planned"]["deleted"]["passports"] >= 1
     assert preview["planned"]["detached"]["measurement_sessions"] >= 1
-    assert preview["planned"]["orphaned"]["signoffs"] >= 1
     assert preview["planned"]["quarantined"]["icc_files"] >= 1
     assert integrity_seed["recipe"]["id"] in json.dumps(preview, ensure_ascii=False)
 
 
-def test_integrity_apply_cleans_detaches_orphans_and_quarantines_icc(
+def test_integrity_apply_cleans_detaches_and_quarantines_icc(
     api_client, integrity_seed
 ):
     result = _body(api_client.post("/api/integrity/repair", json={"dry_run": False}))
@@ -205,7 +186,6 @@ def test_integrity_apply_cleans_detaches_orphans_and_quarantines_icc(
     assert RecipeStore().get(integrity_seed["recipe"]["id"]) is None
     assert CompensationStore().get(integrity_seed["orphan_pid"]) is None
     assert CalibrationStore().list_for_process(integrity_seed["orphan_pid"]) == []
-    assert PassportStore().list_versions(integrity_seed["orphan_pid"]) == []
 
     session = MeasurementStore().get_session(integrity_seed["session"]["id"])
     assert session is not None
@@ -218,11 +198,6 @@ def test_integrity_apply_cleans_detaches_orphans_and_quarantines_icc(
     assert evaluation.get("process_id") in ("", None)
     assert evaluation.get("detached_from_process") == integrity_seed["orphan_pid"]
     assert evaluation.get("detached_at")
-
-    signoff = SignoffStore().get(integrity_seed["signoff"]["id"])
-    assert signoff is not None
-    assert signoff.get("orphaned_at")
-    assert signoff.get("orphan_reason")
 
     unused = integrity_seed["unused_icc"]
     assert not unused.exists()
@@ -242,19 +217,16 @@ def test_integrity_apply_is_idempotent(api_client, integrity_seed):
         "recipes": 0,
         "compensations": 0,
         "calibrations": 0,
-        "passports": 0,
     }
     assert second["counts"]["detached"] == {
         "measurement_sessions": 0,
         "evaluations": 0,
     }
-    assert second["counts"]["orphaned"] == {"signoffs": 0}
     assert second["counts"]["quarantined"] == {"icc_files": 0}
     report = _body(api_client.get("/api/integrity/report"))
     text = json.dumps(report, ensure_ascii=False)
     assert integrity_seed["recipe"]["id"] not in text
     assert integrity_seed["session"]["id"] not in text
-    assert integrity_seed["signoff"]["id"] not in text
     assert integrity_seed["unused_icc"].name not in text
 
 
