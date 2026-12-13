@@ -616,6 +616,32 @@ button.sb-item:hover { background: var(--surface-2); color: var(--label); }
 .tbl tr.is-selected td { background: var(--accent-soft); }
 .tbl tr.clickable:hover td { background: var(--surface-2); cursor: pointer; }
 .tbl tr.clickable.is-selected:hover td { background: var(--accent-soft); }
+.tbl th.sortable { cursor: pointer; user-select: none; }
+.tbl th.sortable:hover { color: var(--label); }
+
+/* 图表卡片底部纵向调高拖条 */
+.chart-resize-wrap { position: relative; }
+.chart-resizer-y {
+  height: 10px;
+  margin-top: 4px;
+  cursor: ns-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+.chart-resizer-y::after {
+  content: "";
+  width: 36px;
+  height: 3px;
+  border-radius: 99px;
+  background: var(--separator-strong);
+  transition: background 0.14s, width 0.14s;
+}
+.chart-resizer-y:hover::after {
+  background: var(--accent);
+  width: 56px;
+}
 
 .dropzone {
   border: 1.5px dashed var(--separator-strong);
