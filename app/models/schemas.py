@@ -133,6 +133,24 @@ class RecipePredictRequest(BaseModel):
     tolerance: float = Field(2.0, gt=0.0, le=100.0)
     method: DeltaEMethod = DeltaEMethod.cie2000
     max_rounds: int = Field(6, ge=1, le=20)
+    #: M2 印刷分色约束（仅 CMYK 工艺生效；缺省保持无约束反查）
+    tac_limit: Optional[float] = Field(None, ge=0.0, le=400.0, description="总墨量上限 TAC%（如 300/260/240）")
+    gcr_strategy: Optional[str] = Field(
+        None,
+        description="GCR 策略：none / light / medium / heavy / max_k / min_sensitivity / custom",
+    )
+    k_target: Optional[float] = Field(None, ge=0.0, le=100.0, description="custom 策略下的目标黑版 K%")
+    k_max: float = Field(100.0, ge=0.0, le=100.0, description="最大黑版上限 K_max%")
+
+
+class KManifoldRequest(BaseModel):
+    process_id: str
+    lab: tuple[float, float, float] = Field(..., description="目标 CIELAB [L, a, b]")
+    n_steps: int = Field(21, ge=5, le=51, description="K 轴扫描点数")
+    tolerance: float = Field(2.0, gt=0.0, le=50.0)
+    tac_limit: float = Field(300.0, ge=0.0, le=400.0)
+    k_max: float = Field(100.0, ge=0.0, le=100.0)
+    method: DeltaEMethod = DeltaEMethod.cie2000
 
 
 class RecipeResult(BaseModel):
@@ -161,6 +179,7 @@ class RecipeResult(BaseModel):
     lut_points: int
     refine_predictions: int = 0
     compensation: dict | None = Field(None, description="{n, applied} 工艺补偿模型应用状态")
+    constraints: dict | None = Field(None, description="M2 TAC/GCR 分色约束与灵敏度摘要")
 
 
 class RecipePredictResponse(BaseModel):

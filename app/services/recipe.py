@@ -228,10 +228,17 @@ def predict_recipe(
     method: str = "cie2000",
     max_rounds: int = 6,
     device_bias=None,
+    *,
+    tac_limit: float | None = None,
+    gcr_strategy: str | None = None,
+    k_target: float | None = None,
+    k_max: float = 100.0,
 ) -> dict:
     """给定目标 LAB，反查最优墨量配方。
 
     device_bias: 工艺级补偿偏置（0-1 单位，长度=通道数），作用于搜索种子并同步重算真实预测 Lab。
+    tac_limit / gcr_strategy / k_target / k_max: CMYK 工艺可选印刷约束（总墨量上限 % 与 GCR 策略）；
+        指定任一约束时自动切换至 M2 一维同色异谱流形约束分色器（``separate_cmyk_constrained``）。
 
     返回:
         target_lab / predicted_lab / recipe(通道名→百分比) / delta_e /
@@ -239,6 +246,21 @@ def predict_recipe(
         lut_points(粗查表规模) / refine_predictions(插值精搜评估数)
     """
     channels = SPACE_CHANNELS.get(device_space, 3)
+    if channels == 4 and (tac_limit is not None or gcr_strategy is not None or k_target is not None):
+        from .separation import separate_cmyk_constrained
+
+        return separate_cmyk_constrained(
+            icc_bytes,
+            target_lab,
+            tolerance=tolerance,
+            method=method,
+            tac_limit=400.0 if tac_limit is None else float(tac_limit),
+            gcr_strategy=(gcr_strategy or ("custom" if k_target is not None else "medium")),  # type: ignore[arg-type]
+            k_target=k_target,
+            k_max=k_max,
+            device_bias=device_bias,
+        )
+
     forward = _build_forward(icc_bytes, channels)
     target = np.asarray(target_lab, dtype=np.float64)
     unit_off = _unit_offsets(channels)

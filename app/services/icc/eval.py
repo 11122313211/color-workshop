@@ -459,6 +459,18 @@ class IccEvaluator:
             return True
         return False
 
+    @property
+    def supports_inverse(self) -> bool:
+        if self.info.version_family == "v5-iccMAX":
+            return False
+        if self._pick_lut(_B2A_CANDIDATES["relative"]) is not None:
+            return True
+        if self.color_space == "RGB" and self._matrix_rgb is not None and self._trc_rgb is not None:
+            return True
+        if self.color_space == "GRAY" and self._ktrc is not None:
+            return True
+        return False
+
     def _apply_absolute_scaling(self, lab_rel: np.ndarray) -> np.ndarray:
         """相对比色 PCS Lab → 绝对比色 Lab（按 wtpt / D50_PCS 缩放 XYZ，保留纸白偏色）。"""
         scale = self.media_white_xyz / ICC_D50_XYZ

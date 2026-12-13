@@ -9,6 +9,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from ..models.schemas import (
+    KManifoldRequest,
     RecipePredictRequest,
     RecipePredictResponse,
     RecipeResult,
@@ -25,6 +26,7 @@ from ..services.recipe import (
     predict_recipe,
     run_verification,
 )
+from ..services.separation import solve_k_manifold
 from ._http import content_disposition, read_icc_or_409
 
 router = APIRouter(prefix="/api/recipes", tags=["recipes"])
@@ -58,15 +60,22 @@ def predict(req: RecipePredictRequest):
     computed: list[tuple[dict, str]] = []
     total_predictions = 0
     for t in req.targets:
-        r = predict_recipe(
-            icc_bytes,
-            device_space,
-            t.lab,
-            tolerance=req.tolerance,
-            method=req.method.value,
-            max_rounds=req.max_rounds,
-            device_bias=bias,
-        )
+        try:
+            r = predict_recipe(
+                icc_bytes,
+                device_space,
+                t.lab,
+                tolerance=req.tolerance,
+                method=req.method.value,
+                max_rounds=req.max_rounds,
+                device_bias=bias,
+                tac_limit=req.tac_limit,
+                gcr_strategy=req.gcr_strategy,
+                k_target=req.k_target,
+                k_max=req.k_max,
+            )
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
         r["method"] = req.method.value
         r["tolerance"] = req.tolerance
         r["label"] = t.label
@@ -114,6 +123,34 @@ def forward(req: ForwardQueryRequest):
         raise HTTPException(400, f"该工艺需要 {channels} 个通道值（{proc['icc_meta']['device_space']}）")
     icc_bytes = read_icc_or_409(_processes, req.process_id)
     return ForwardQueryResponse(**forward_query(icc_bytes, proc["icc_meta"]["device_space"], req.values))
+
+
+@router.post("/k-manifold")
+def k_manifold(req: KManifoldRequest):
+    """M2 一维同色异谱 K-流形分析：扫描 K∈[0, k_max] 下等价分色方案、总墨量与机台漂移灵敏度。"""
+    proc = _processes.get(req.process_id)
+    if not proc:
+        raise HTTPException(404, "工艺不存在")
+    if proc["icc_meta"]["device_space"] != "CMYK":
+        raise HTTPException(422, "K-流形同色异谱分析仅适用于四色 CMYK 工艺")
+    icc_bytes = read_icc_or_409(_processes, req.process_id)
+    bias = _compensations.bias_for_predict(req.process_id, proc["icc_sha256"])
+    result = solve_k_manifold(
+        icc_bytes,
+        req.lab,
+        n_steps=req.n_steps,
+        tolerance=req.tolerance,
+        tac_limit=req.tac_limit,
+        k_max=req.k_max,
+        method=req.method.value,
+        device_bias=bias,
+    )
+    return {
+        "process_id": req.process_id,
+        "process_name": proc["name"],
+        "compensation_applied": bias is not None,
+        **result,
+    }
 
 
 @router.get("")

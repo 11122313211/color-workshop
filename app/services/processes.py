@@ -201,6 +201,11 @@ class ProcessStore:
                 evict_icc_cache(sha)
             except Exception:
                 pass
+            try:
+                from .devicelink import evict_devicelink_cache
+                evict_devicelink_cache(sha)
+            except Exception:
+                pass
 
     def archive(self, pid: str, reason: str = "manual_archive", actor: str = "") -> dict:
         """归档工艺（可逆）。已归档时幂等返回，不刷新归档时间。"""

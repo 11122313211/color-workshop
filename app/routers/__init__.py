@@ -1,5 +1,6 @@
 """路由层。"""
 
+from .color_engine import router as router_engine
 from .displays import router as router_displays
 from .files import router as router_files
 from .icc import router as router_icc
@@ -26,4 +27,5 @@ __all__ = [
     "router_displays",
     "router_spectral",
     "router_icc",
+    "router_engine",
 ]

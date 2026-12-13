@@ -24,6 +24,7 @@ from .routers import (
     router_convert,
     router_delta_e,
     router_displays,
+    router_engine,
     router_files,
     router_icc,
     router_processes,
@@ -142,6 +143,7 @@ app.include_router(router_qc)
 app.include_router(router_displays)
 app.include_router(router_spectral)
 app.include_router(router_icc)
+app.include_router(router_engine)
 app.include_router(router_integrity)
 app.include_router(router_convert)
 app.include_router(router_delta_e)
