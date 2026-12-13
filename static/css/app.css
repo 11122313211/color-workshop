@@ -643,6 +643,41 @@ button.sb-item:hover { background: var(--surface-2); color: var(--label); }
   width: 56px;
 }
 
+/* 飞轮未激活三步引导卡 */
+.guide-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.guide-step {
+  background: var(--surface-2);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.guide-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+.guide-step-title { font-size: 13px; font-weight: 600; color: var(--label); }
+.guide-step-desc { font-size: 11.5px; color: var(--label-2); flex: 1; }
+@media (max-width: 767px) {
+  .guide-steps { grid-template-columns: 1fr; }
+}
+
 .dropzone {
   border: 1.5px dashed var(--separator-strong);
   border-radius: var(--radius-sm);
