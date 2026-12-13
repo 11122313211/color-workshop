@@ -1,6 +1,6 @@
 /* 工作区 ④：设备与光谱实验室
- * 4 个专业子台：
- * 1) 工艺 ICC 库与 3D 非凸色域（CIE xy / u'v' + 可弹出画中画 Three.js SMGBD + ICC 剖检器）
+ * 工具条 4 子台 Tab（?tab=icc|display|spectral|2afc）：
+ * 1) 工艺 ICC 库与 3D 非凸色域（CIE xy / u'v' + 可弹出画中画 Three.js SMGBD，弹出后色度图铺满 + ICC 剖检器）
  * 2) 显示器校色与漂移预测（全色块 RGB→XYZ 建模 + 导出校色 .cube 3D LUT + 时间序列预测）
  * 3) 光谱与 CIE 15:2018 LED 照明体（D50 / D65 / A / FL11 / LED-B1..B5 / LED-RGB1）
  * 4) 2AFC 主观盲评台（Bradley–Terry 场景自适应 GMA 偏好学习）
@@ -8,14 +8,40 @@
 
 import { apiDelete, apiGet, apiPost, apiPostRaw, apiUploadICC, fileToArrayBuffer } from "../api.js";
 import { drawChromaticityChart, drawSpdChart } from "../charts.js";
-import { downloadText, esc, fetchSpectrum, observeRedraw, toast } from "../components.js";
+import {
+  bindDisclosures,
+  confirmDanger,
+  disclosure,
+  downloadText,
+  esc,
+  fetchSpectrum,
+  observeRedraw,
+  popover,
+  segmented,
+  toast,
+} from "../components.js";
 import { createDockableWidget } from "../float-widget.js";
 import { createGamutView } from "../gamut-view.js";
 import { openProcessIccInspectModal } from "../icc-inspector.js";
 import { icon } from "../icons.js";
-import { getActiveProcess, refreshDisplays, refreshProcesses, setActiveProcess, state, subscribe } from "../state.js";
+import { navigate } from "../router.js";
+import {
+  getActiveProcess,
+  refreshDisplays,
+  refreshProcesses,
+  setActiveProcess,
+  setSelection,
+  state,
+  subscribe,
+} from "../state.js";
 
 const GMA_LIST = ["cam16_ucs", "sgck", "cusp", "hpmin_de"];
+const GMA_DESC = {
+  cam16_ucs: "CAM16-UCS 印刷感知（黑点滚降 + 肤色保护软膝）",
+  sgck: "SGCK（CIE TC8-03 S 型明度压缩 + 尖点焦心）",
+  cusp: "CUSP（沿恒色相平面向尖点焦心线性压缩）",
+  hpmin_de: "HPMINDE（恒色相最小 ΔE 边界裁切，域内零漂移）",
+};
 const SCENE_LIST = [
   ["portrait", "人像与肤色"],
   ["packaging", "包装与专色"],
@@ -24,17 +50,31 @@ const SCENE_LIST = [
   ["general", "通用综合"],
 ];
 
+const DEFAULT_SPDS = ["D50", "D65", "FL11", "LED-B3", "LED-RGB1"];
+
+// 模块级缓存，子台切换时保留已拉取的光谱/色域/显示器特征化数据
+const labCache = {
+  gamutMode: "uv",
+  gamutCache: new Map(),
+  spectrumCache: null,
+  dispCharMap: new Map(),
+  spectralInfo: null,
+  selectedSpds: new Set(DEFAULT_SPDS),
+  btScene: "portrait",
+  pairA: "cam16_ucs",
+  pairB: "sgck",
+};
+
 export async function renderLabView(stage, leftPanel, ctx) {
-  let activeSub = ctx.query?.tab || "icc"; // "icc" | "display" | "spectral" | "2afc"
-  let gamutMode = "uv"; // "uv" | "xy"
-  let gamutCache = new Map();
-  let spectrumCache = null;
-  let dispCharMap = new Map();
-  let spectralInfo = null;
-  let btScene = "portrait";
+  const toolbar = ctx.toolbar;
+  const leftActions = ctx.leftActions;
+
+  const validTabs = new Set(["icc", "display", "spectral", "2afc"]);
+  const activeSub = validTabs.has(ctx.query?.tab) ? ctx.query.tab : "icc";
+
   let btRanking = null;
-  let pairA = "cam16_ucs";
-  let pairB = "sgck";
+  let selectedProcId = null;
+  let selectedDispId = null;
 
   const cleanups = [];
   function runSubCleanups() {
@@ -43,46 +83,104 @@ export async function renderLabView(stage, leftPanel, ctx) {
     }
   }
 
-  function renderLeft() {
-    leftPanel.innerHTML = `
-      <div class="sec-title">实验室模块</div>
-      <div class="subtabs">
-        <button class="subtab-btn ${activeSub === "icc" ? "active" : ""}" data-sub="icc" type="button">${icon("cube")}<span>工艺 ICC 库与 3D 色域</span></button>
-        <button class="subtab-btn ${activeSub === "display" ? "active" : ""}" data-sub="display" type="button">${icon("monitor")}<span>显示器校色与漂移预测</span></button>
-        <button class="subtab-btn ${activeSub === "spectral" ? "active" : ""}" data-sub="spectral" type="button">${icon("sun")}<span>光谱与 LED 照明体</span></button>
-        <button class="subtab-btn ${activeSub === "2afc" ? "active" : ""}" data-sub="2afc" type="button">${icon("compare")}<span>2AFC 主观盲评台</span></button>
-      </div>
-      <div id="lab-left-extra" style="display:flex;flex-direction:column;gap:10px;margin-top:8px"></div>
+  function renderToolbar(endHtml = "", bindEnd = null) {
+    if (!toolbar) return;
+    toolbar.hidden = false;
+    toolbar.innerHTML = `
+      <div class="wb-toolbar-start"><span id="lab-tab-slot"></span></div>
+      <div class="wb-toolbar-center"></div>
+      <div class="wb-toolbar-end">${endHtml}</div>
     `;
-    leftPanel.querySelectorAll("[data-sub]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        activeSub = btn.dataset.sub;
-        renderLeft();
-        renderSub();
-      });
+    const seg = segmented(
+      [
+        { value: "icc", label: "ICC 库与 3D 色域", iconName: "cube" },
+        { value: "display", label: "显示器校色", iconName: "monitor" },
+        { value: "spectral", label: "光谱照明体", iconName: "sun" },
+        { value: "2afc", label: "2AFC 盲评", iconName: "compare" },
+      ],
+      activeSub,
+      (nextTab) => {
+        if (nextTab === activeSub) return;
+        navigate(`#/lab?tab=${nextTab}`);
+      }
+    );
+    toolbar.querySelector("#lab-tab-slot").replaceWith(seg);
+    if (typeof bindEnd === "function") bindEnd(toolbar.querySelector(".wb-toolbar-end"));
+  }
+
+  function publishProcessSelection(p) {
+    if (!p) return;
+    const meta = p.icc_meta || {};
+    const wp = Array.isArray(meta.media_white_point)
+      ? `[${meta.media_white_point.map((v) => Number(v).toFixed(4)).join(", ")}]`
+      : meta.white_point || "D50 PCS";
+    setSelection({
+      title: p.name,
+      rows: [
+        ["设备空间", meta.device_space || "—"],
+        ["通道数", meta.channels != null ? String(meta.channels) : "—"],
+        ["ICC 版本", meta.version || "—"],
+        ["白点", String(wp)],
+        ["纸张", p.paper || "未填"],
+        ["测量条件", p.measurement_condition || "未登记"],
+        ["状态", p.is_archived ? "已归档" : "活跃"],
+        ["SHA-256", p.icc_sha256 || "—"],
+      ],
     });
   }
 
-  async function renderSub() {
-    runSubCleanups();
-    const extra = leftPanel.querySelector("#lab-left-extra");
-    if (extra) extra.innerHTML = "";
-    if (activeSub === "icc") await renderIccSub(extra);
-    else if (activeSub === "display") await renderDisplaySub(extra);
-    else if (activeSub === "spectral") await renderSpectralSub(extra);
-    else await render2afcSub(extra);
+  function publishDisplaySelection(d) {
+    if (!d) return;
+    const st = d.status || {};
+    const ch = labCache.dispCharMap.get(d.id);
+    const df = ch?.drift_forecast;
+    const rows = [
+      ["校准状态", st.status_label || (st.calibrated ? "校准有效" : "未校准")],
+      ["目标白点", d.targets?.white_point || "D50"],
+      ["目标亮度", `${d.targets?.luminance_cd_m2 ?? 120} cd/m²`],
+      ["实测色块", d.measurement ? `${d.measurement.xyz_patches} 块（${d.measurement.filename}）` : "未导入"],
+      ["对比度", d.measurement?.contrast_ratio != null ? `${d.measurement.contrast_ratio}:1` : "—"],
+    ];
+    if (ch) {
+      rows.push(
+        ["未校准色准 ΔE00", `${ch.native_accuracy?.mean_de00 ?? "—"}（P95 ${ch.native_accuracy?.p95_de00 ?? "—"}）`],
+        ["拟合 Gamma (RGB)", (ch.fitted_gamma || []).join(" / ") || "—"],
+        ["模型拟合残差 ΔE", String(ch.model_fit_accuracy?.mean_de00 ?? "—")],
+        [
+          "亮度漂移预测",
+          df?.available ? `${df.luminance_drift_per_30d} nit/月` : df?.message || "样本不足",
+        ]
+      );
+      if (df?.recommended_recalibrate_by) {
+        rows.push(["建议复校日期", df.recommended_recalibrate_by]);
+      }
+    }
+    setSelection({ title: `显示器 · ${d.name}`, rows });
   }
 
   /* ---------- 子台 1：工艺 ICC 库 + CIE xy/u'v' + 可弹出 3D SMGBD ---------- */
-  async function renderIccSub(extra) {
-    if (extra) {
-      extra.innerHTML = `
-        <div class="sec-title">导入印刷 / 显示 ICC</div>
-        <div class="field"><label>工艺名称</label><input class="input" id="icc-name" placeholder="如 ISO Coated v2 铜版纸"></div>
+  async function renderIccSub(rebuildLeft = true) {
+    runSubCleanups();
+    const proc = getActiveProcess();
+
+    renderToolbar(
+      proc
+        ? `<button class="btn btn-sm" id="lab-inspect-icc" type="button">${icon("search")}<span>剖检当前 ICC</span></button>`
+        : "",
+      (endEl) => {
+        endEl.querySelector("#lab-inspect-icc")?.addEventListener("click", () => {
+          if (proc) openProcessIccInspectModal(proc);
+        });
+      }
+    );
+
+    if (rebuildLeft) {
+      const importHtml = `
+        <div class="field"><label for="icc-name">工艺名称</label><input class="input" id="icc-name" placeholder="如 ISO Coated v2 铜版纸"></div>
         <div class="grid-2">
-          <div class="field"><label>纸张</label><input class="input" id="icc-paper" placeholder="铜版纸"></div>
+          <div class="field"><label for="icc-paper">纸张</label><input class="input" id="icc-paper" placeholder="铜版纸"></div>
           <div class="field">
-            <label>测量条件</label>
+            <label for="icc-cond">测量条件</label>
             <select class="input" id="icc-cond">
               <option value="M1">M1 (D50)</option>
               <option value="M0">M0</option>
@@ -96,24 +194,37 @@ export async function renderLabView(stage, leftPanel, ctx) {
           <input type="file" id="icc-file" accept=".icc,.icm" hidden>
         </div>
       `;
-      const drop = extra.querySelector("#icc-drop");
-      const finp = extra.querySelector("#icc-file");
+      leftPanel.innerHTML = disclosure("导入印刷 / 显示 ICC", importHtml, true, "lab.iccImport");
+      bindDisclosures(leftPanel);
+
+      if (leftActions) {
+        leftActions.hidden = false;
+        leftActions.innerHTML = `
+          <button class="btn btn-primary btn-block" id="icc-pick-btn" type="button">
+            ${icon("upload")}<span>选择 ICC 文件</span>
+          </button>
+        `;
+      }
+
+      const drop = leftPanel.querySelector("#icc-drop");
+      const finp = leftPanel.querySelector("#icc-file");
       const doUpload = async (file) => {
         try {
           const bytes = await fileToArrayBuffer(file);
-          const name = extra.querySelector("#icc-name").value.trim() || file.name.replace(/\.(icc|icm)$/i, "");
-          const paper = extra.querySelector("#icc-paper").value.trim();
-          const mc = extra.querySelector("#icc-cond").value;
+          const name = leftPanel.querySelector("#icc-name").value.trim() || file.name.replace(/\.(icc|icm)$/i, "");
+          const paper = leftPanel.querySelector("#icc-paper").value.trim();
+          const mc = leftPanel.querySelector("#icc-cond").value;
           const created = await apiUploadICC(bytes, { name, paper, measurement_condition: mc, filename: file.name });
           toast(`已导入工艺「${created.name}」`, "ok");
           await refreshProcesses();
           await setActiveProcess(created.id);
-          renderSub();
+          renderIccSub(true);
         } catch (e) {
           toast(e.message || "ICC 上传失败", "err");
         }
       };
       drop.addEventListener("click", () => finp.click());
+      leftActions?.querySelector("#icc-pick-btn")?.addEventListener("click", () => finp.click());
       drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("drag"); });
       drop.addEventListener("dragleave", () => drop.classList.remove("drag"));
       drop.addEventListener("drop", (e) => {
@@ -124,29 +235,28 @@ export async function renderLabView(stage, leftPanel, ctx) {
       finp.addEventListener("change", () => { if (finp.files?.[0]) doUpload(finp.files[0]); });
     }
 
-    const proc = getActiveProcess();
     let gamutData = null;
     if (proc) {
-      if (!gamutCache.has(proc.id)) {
+      if (!labCache.gamutCache.has(proc.id)) {
         try {
           const g = await apiGet(`/api/processes/${encodeURIComponent(proc.id)}/gamut?levels=7`, { signal: ctx.signal });
-          gamutCache.set(proc.id, g);
+          labCache.gamutCache.set(proc.id, g);
         } catch (_) {}
       }
-      gamutData = gamutCache.get(proc.id) || null;
-      if (!spectrumCache) {
-        try { spectrumCache = await fetchSpectrum(); } catch (_) {}
+      gamutData = labCache.gamutCache.get(proc.id) || null;
+      if (!labCache.spectrumCache) {
+        try { labCache.spectrumCache = await fetchSpectrum(); } catch (_) {}
       }
     }
     if (!ctx.isActive()) return;
 
-    const cov = gamutMode === "uv" ? gamutData?.coverages_uv : gamutData?.coverages;
+    const cov = labCache.gamutMode === "uv" ? gamutData?.coverages_uv : gamutData?.coverages;
     stage.innerHTML = `
-      <div class="grid-2">
+      <div class="grid-2 lab-gamut-grid">
         <div class="card">
           <div class="card-head">
             <div>
-              <div class="card-title">${icon("chart")}色度图（${gamutMode === "uv" ? "CIE 1976 u'v'" : "CIE 1931 xy"}）</div>
+              <div class="card-title">${icon("chart")}色度图（${labCache.gamutMode === "uv" ? "CIE 1976 u'v'" : "CIE 1931 xy"}）</div>
               <div class="card-sub">
                 ${
                   gamutData
@@ -157,11 +267,11 @@ export async function renderLabView(stage, leftPanel, ctx) {
               </div>
             </div>
             <div class="row">
-              <button class="btn btn-sm ${gamutMode === "uv" ? "btn-primary" : ""}" data-gm="uv" type="button">u'v'</button>
-              <button class="btn btn-sm ${gamutMode === "xy" ? "btn-primary" : ""}" data-gm="xy" type="button">xy</button>
+              <button class="btn btn-sm ${labCache.gamutMode === "uv" ? "btn-primary" : ""}" data-gm="uv" type="button">u'v'</button>
+              <button class="btn btn-sm ${labCache.gamutMode === "xy" ? "btn-primary" : ""}" data-gm="xy" type="button">xy</button>
             </div>
           </div>
-          <canvas id="lab-cie-canvas" style="width:100%;height:290px;display:block"></canvas>
+          <canvas id="lab-cie-canvas" style="width:100%;height:300px;display:block"></canvas>
           ${
             cov
               ? `<div class="row-wrap" style="margin-top:8px">
@@ -180,7 +290,7 @@ export async function renderLabView(stage, leftPanel, ctx) {
       <div class="card">
         <div class="card-head">
           <div class="card-title">${icon("stack")}已注册工艺 ICC 列表（${state.processes.length}）</div>
-          ${proc ? `<button class="btn btn-sm" id="lab-inspect-icc" type="button">${icon("search")}剖检当前 ICC 结构</button>` : ""}
+          <span class="card-sub">点击行在右侧查看 ICC 头信息</span>
         </div>
         <div class="table-wrap">
           <table class="tbl">
@@ -191,15 +301,16 @@ export async function renderLabView(stage, leftPanel, ctx) {
                   ? state.processes
                       .map(
                         (p) => `
-                    <tr class="${p.id === proc?.id ? "is-best" : ""}">
+                    <tr class="clickable ${p.id === proc?.id ? "is-best" : ""} ${selectedProcId === p.id ? "is-selected" : ""}" data-proc-row="${esc(p.id)}">
                       <td><strong>${esc(p.name)}</strong><div class="mono" style="font-size:10.5px;color:var(--label-3)">${esc(p.icc_sha256)}</div></td>
                       <td><span class="proc-chip">${esc(p.icc_meta?.device_space)}</span></td>
                       <td>${esc(p.icc_meta?.version || "—")} · ${esc(p.paper || "未填纸张")} ${p.measurement_condition ? `· ${esc(p.measurement_condition)}` : ""}</td>
                       <td>${p.is_archived ? '<span class="badge badge-muted">已归档</span>' : '<span class="badge badge-green">活跃</span>'}</td>
-                      <td class="row">
-                        ${!p.is_archived ? `<button class="btn btn-sm" data-sel-proc="${esc(p.id)}" type="button">设为当前</button>` : ""}
-                        <button class="btn btn-sm" data-insp-proc="${esc(p.id)}" type="button">剖检</button>
-                        <button class="btn btn-sm" data-arch-proc="${esc(p.id)}" data-archived="${p.is_archived ? "1" : "0"}" type="button">${p.is_archived ? "恢复" : "归档"}</button>
+                      <td>
+                        <div class="row" style="gap:4px">
+                          ${!p.is_archived ? `<button class="btn btn-sm" data-sel-proc="${esc(p.id)}" type="button">设为当前</button>` : ""}
+                          <button class="icon-btn icon-btn-sm" data-proc-menu="${esc(p.id)}" type="button" title="更多操作" aria-label="更多操作" aria-expanded="false">${icon("more")}</button>
+                        </div>
                       </td>
                     </tr>
                   `
@@ -215,29 +326,32 @@ export async function renderLabView(stage, leftPanel, ctx) {
 
     // 2D CIE xy / u'v'
     const c2d = stage.querySelector("#lab-cie-canvas");
-    if (c2d && spectrumCache) {
-      const draw = () => drawChromaticityChart(c2d, gamutData, spectrumCache, { mode: gamutMode });
+    if (c2d && labCache.spectrumCache) {
+      const draw = () => drawChromaticityChart(c2d, gamutData, labCache.spectrumCache, { mode: labCache.gamutMode });
       draw();
       cleanups.push(observeRedraw(c2d, draw));
     }
     stage.querySelectorAll("[data-gm]").forEach((b) => {
-      b.addEventListener("click", () => { gamutMode = b.dataset.gm; renderIccSub(null); });
+      b.addEventListener("click", () => {
+        labCache.gamutMode = b.dataset.gm;
+        renderIccSub(false);
+      });
     });
 
-    // 3D 非凸 SMGBD 视口（默认停靠，支持一键弹出为可拖拽/缩放画中画！）
+    // 3D 非凸 SMGBD 视口（弹出后自动添加 .has-popped，左侧色度图铺满整行）
     const dockHost = stage.querySelector("#lab-3d-dock-host");
     if (dockHost) {
       const body3d = document.createElement("div");
+      body3d.style.minHeight = "320px";
       if (gamutData && proc) {
-        body3d.style.minHeight = "300px";
         let gView = null;
         const widget = createDockableWidget({
           id: "gamut-3d-viewport",
           title: `3D 非凸 SMGBD 色域 · ${proc.name}`,
           dockHost,
           bodyEl: body3d,
-          defaultWidth: 440,
-          defaultHeight: 390,
+          defaultWidth: 480,
+          defaultHeight: 420,
           onResize: () => gView && gView.redraw && gView.redraw(),
         });
         if (widget) cleanups.push(() => widget.destroy());
@@ -259,76 +373,121 @@ export async function renderLabView(stage, leftPanel, ctx) {
           title: "3D 非凸 SMGBD 色域",
           dockHost,
           bodyEl: body3d,
+          defaultWidth: 480,
+          defaultHeight: 420,
         });
         if (widget) cleanups.push(() => widget.destroy());
       }
     }
 
-    // 绑定工艺行操作
-    stage.querySelector("#lab-inspect-icc")?.addEventListener("click", () => {
-      if (proc) openProcessIccInspectModal(proc);
+    // 绑定工艺行点击（详情）与行内操作（设为当前 + ⋯ 菜单：剖检 / 归档 / 恢复）
+    stage.querySelectorAll("tr[data-proc-row]").forEach((row) => {
+      row.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        const pid = row.dataset.procRow;
+        const p = state.processes.find((x) => x.id === pid);
+        if (!p) return;
+        selectedProcId = pid;
+        stage.querySelectorAll("tr[data-proc-row]").forEach((tr) =>
+          tr.classList.toggle("is-selected", tr.dataset.procRow === pid)
+        );
+        publishProcessSelection(p);
+      });
     });
+
     stage.querySelectorAll("[data-sel-proc]").forEach((b) => {
       b.addEventListener("click", async () => {
         await setActiveProcess(b.dataset.selProc);
-        renderSub();
+        renderIccSub(false);
       });
     });
-    stage.querySelectorAll("[data-insp-proc]").forEach((b) => {
-      b.addEventListener("click", () => {
-        const p = state.processes.find((x) => x.id === b.dataset.inspProc);
-        if (p) openProcessIccInspectModal(p);
-      });
-    });
-    stage.querySelectorAll("[data-arch-proc]").forEach((b) => {
-      b.addEventListener("click", async () => {
-        const pid = b.dataset.archProc;
-        const isArch = b.dataset.archived === "1";
-        try {
-          await apiPost(`/api/processes/${encodeURIComponent(pid)}/${isArch ? "restore" : "archive"}`, {});
-          await refreshProcesses();
-          toast(isArch ? "已恢复工艺" : "已归档工艺", "ok");
-          renderSub();
-        } catch (e) {
-          toast(e.message || "操作失败", "err");
-        }
+
+    stage.querySelectorAll("[data-proc-menu]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pid = btn.dataset.procMenu;
+        const p = state.processes.find((x) => x.id === pid);
+        if (!p) return;
+        const isArch = Boolean(p.is_archived);
+        const menu = document.createElement("div");
+        menu.style.display = "flex";
+        menu.style.flexDirection = "column";
+        menu.style.gap = "4px";
+        menu.innerHTML = `
+          <button class="popover-menu-btn" type="button" data-pm-act="inspect">
+            ${icon("search")}<span>剖检 ICC 结构</span>
+          </button>
+          <button class="popover-menu-btn ${isArch ? "" : "danger"}" type="button" data-pm-act="archive">
+            ${icon(isArch ? "refresh" : "trash")}<span>${isArch ? "恢复" : "归档"}</span>
+          </button>
+        `;
+        const pop = popover(btn, menu, { placement: "bottom-end" });
+        if (!pop) return;
+        menu.querySelector('[data-pm-act="inspect"]')?.addEventListener("click", () => {
+          pop.close({ restoreFocus: false });
+          openProcessIccInspectModal(p);
+        });
+        menu.querySelector('[data-pm-act="archive"]')?.addEventListener("click", async () => {
+          pop.close({ restoreFocus: false });
+          try {
+            await apiPost(`/api/processes/${encodeURIComponent(pid)}/${isArch ? "restore" : "archive"}`, {});
+            await refreshProcesses();
+            toast(isArch ? "已恢复工艺" : "已归档工艺", "ok");
+            renderIccSub(false);
+          } catch (e) {
+            toast(e.message || "操作失败", "err");
+          }
+        });
       });
     });
   }
 
   /* ---------- 子台 2：显示器全色块校准、.cube 导出与漂移预测 ---------- */
-  async function renderDisplaySub(extra) {
+  async function renderDisplaySub(rebuildLeft = true) {
+    runSubCleanups();
+    renderToolbar();
     await refreshDisplays();
-    if (extra) {
-      extra.innerHTML = `
-        <div class="sec-title">新增显示器档案</div>
-        <div class="field"><label>显示器名称</label><input class="input" id="disp-name" placeholder="如 EIZO CG2700S"></div>
+    if (!ctx.isActive()) return;
+
+    if (rebuildLeft) {
+      const formHtml = `
+        <div class="field"><label for="disp-name">显示器名称</label><input class="input" id="disp-name" placeholder="如 EIZO CG2700S"></div>
         <div class="grid-2">
           <div class="field">
-            <label>目标白点</label>
+            <label for="disp-wp">目标白点</label>
             <select class="input" id="disp-wp"><option value="D50">D50</option><option value="D65" selected>D65</option><option value="D55">D55</option></select>
           </div>
-          <div class="field"><label>目标亮度 cd/m²</label><input class="input" type="number" id="disp-lum" value="120"></div>
+          <div class="field"><label for="disp-lum">目标亮度 cd/m²</label><input class="input" type="number" id="disp-lum" value="120"></div>
         </div>
-        <button class="btn btn-primary btn-block" id="disp-add" type="button">${icon("plus")}<span>创建并激活档案</span></button>
       `;
-      extra.querySelector("#disp-add").addEventListener("click", async () => {
-        const name = extra.querySelector("#disp-name").value.trim();
-        if (!name) return toast("请输入显示器名称", "warn");
-        try {
-          await apiPost("/api/displays", {
-            name,
-            is_active: true,
-            targets: {
-              white_point: extra.querySelector("#disp-wp").value,
-              luminance_cd_m2: Number(extra.querySelector("#disp-lum").value) || 120,
-              contrast_ratio: 1000,
-            },
-          });
-          toast("已创建显示器档案", "ok");
-          renderDisplaySub(extra);
-        } catch (e) { toast(e.message || "创建失败", "err"); }
-      });
+      leftPanel.innerHTML = disclosure("新增显示器档案", formHtml, true, "lab.dispAdd");
+      bindDisclosures(leftPanel);
+
+      if (leftActions) {
+        leftActions.hidden = false;
+        leftActions.innerHTML = `
+          <button class="btn btn-primary btn-block" id="disp-add" type="button">
+            ${icon("plus")}<span>创建并激活档案</span>
+          </button>
+        `;
+        leftActions.querySelector("#disp-add").addEventListener("click", async () => {
+          const name = leftPanel.querySelector("#disp-name").value.trim();
+          if (!name) return toast("请输入显示器名称", "warn");
+          try {
+            await apiPost("/api/displays", {
+              name,
+              is_active: true,
+              targets: {
+                white_point: leftPanel.querySelector("#disp-wp").value,
+                luminance_cd_m2: Number(leftPanel.querySelector("#disp-lum").value) || 120,
+                contrast_ratio: 1000,
+              },
+            });
+            toast("已创建显示器档案", "ok");
+            leftPanel.querySelector("#disp-name").value = "";
+            renderDisplaySub(false);
+          } catch (e) { toast(e.message || "创建失败", "err"); }
+        });
+      }
     }
 
     const list = state.displays || [];
@@ -337,7 +496,7 @@ export async function renderLabView(stage, leftPanel, ctx) {
         <div class="card-head">
           <div>
             <div class="card-title">${icon("monitor")}显示器校色与输入设备特征化（M3）</div>
-            <div class="card-sub">上传 ≥6 色块 RGB+XYZ CGATS 测量文件，拟合 Matrix-Gamma+GPR 模型并导出显示器校色 .cube 3D LUT</div>
+            <div class="card-sub">上传 ≥6 色块 RGB+XYZ CGATS 测量文件，拟合 Matrix-Gamma+GPR 模型并导出显示器校色 .cube 3D LUT（点击卡片在右侧查看漂移预测）</div>
           </div>
         </div>
         ${
@@ -345,10 +504,10 @@ export async function renderLabView(stage, leftPanel, ctx) {
             ? `<div style="display:flex;flex-direction:column;gap:12px">
                 ${list
                   .map((d) => {
-                    const ch = dispCharMap.get(d.id);
+                    const ch = labCache.dispCharMap.get(d.id);
                     const st = d.status || {};
                     return `
-                      <div class="card" style="background:var(--surface-2)">
+                      <div class="card lab-disp-card ${selectedDispId === d.id ? "is-selected" : ""}" data-disp-card="${esc(d.id)}">
                         <div class="row" style="justify-content:space-between;flex-wrap:wrap;margin-bottom:8px">
                           <div class="row">
                             <strong>${esc(d.name)}</strong>
@@ -390,19 +549,39 @@ export async function renderLabView(stage, leftPanel, ctx) {
       </div>
     `;
 
+    stage.querySelectorAll("[data-disp-card]").forEach((card) => {
+      card.addEventListener("click", (e) => {
+        if (e.target.closest("button, label, input")) return;
+        const did = card.dataset.dispCard;
+        const d = list.find((x) => x.id === did);
+        if (!d) return;
+        selectedDispId = did;
+        stage.querySelectorAll("[data-disp-card]").forEach((el) =>
+          el.classList.toggle("is-selected", el.dataset.dispCard === did)
+        );
+        publishDisplaySelection(d);
+      });
+    });
+
     stage.querySelectorAll("[data-d-act]").forEach((b) => {
       b.addEventListener("click", async () => {
         await apiPost(`/api/displays/${encodeURIComponent(b.dataset.dAct)}/activate`, {});
         await refreshDisplays();
-        renderDisplaySub(null);
+        renderDisplaySub(false);
       });
     });
     stage.querySelectorAll("[data-d-del]").forEach((b) => {
       b.addEventListener("click", async () => {
+        const ok = await confirmDanger({
+          title: "删除显示器档案？",
+          message: "删除后该显示器的测量与校准记录将无法恢复。",
+          confirmText: "确认删除",
+        });
+        if (!ok) return;
         await apiDelete(`/api/displays/${encodeURIComponent(b.dataset.dDel)}`);
-        dispCharMap.delete(b.dataset.dDel);
+        labCache.dispCharMap.delete(b.dataset.dDel);
         await refreshDisplays();
-        renderDisplaySub(null);
+        renderDisplaySub(false);
       });
     });
     stage.querySelectorAll("[data-d-meas]").forEach((inp) => {
@@ -414,16 +593,20 @@ export async function renderLabView(stage, leftPanel, ctx) {
           await apiPostRaw(`/api/displays/${encodeURIComponent(inp.dataset.dMeas)}/measurements`, { filename: f.name }, bytes);
           toast("已导入屏幕测量文件", "ok");
           await refreshDisplays();
-          renderDisplaySub(null);
+          renderDisplaySub(false);
         } catch (e) { toast(e.message || "导入失败", "err"); }
       });
     });
     stage.querySelectorAll("[data-d-char]").forEach((b) => {
       b.addEventListener("click", async () => {
         try {
-          const ch = await apiGet(`/api/displays/${encodeURIComponent(b.dataset.dChar)}/characterization?target_space=srgb`);
-          dispCharMap.set(b.dataset.dChar, ch);
-          renderDisplaySub(null);
+          const did = b.dataset.dChar;
+          const ch = await apiGet(`/api/displays/${encodeURIComponent(did)}/characterization?target_space=srgb`);
+          labCache.dispCharMap.set(did, ch);
+          selectedDispId = did;
+          const d = (state.displays || []).find((x) => x.id === did);
+          if (d) publishDisplaySelection(d);
+          renderDisplaySub(false);
         } catch (e) { toast(e.message || "特征化失败", "err"); }
       });
     });
@@ -439,21 +622,22 @@ export async function renderLabView(stage, leftPanel, ctx) {
   }
 
   /* ---------- 子台 3：光谱与 CIE 15:2018 LED 照明体 ---------- */
-  const selectedSpds = new Set(["D50", "D65", "FL11", "LED-B3", "LED-RGB1"]);
-  async function renderSpectralSub(extra) {
-    if (!spectralInfo) {
-      try { spectralInfo = await apiGet("/api/spectral/conditions?include_spd=true", { signal: ctx.signal }); } catch (_) {}
+  async function renderSpectralSub(rebuildLeft = true) {
+    runSubCleanups();
+    renderToolbar();
+    if (!labCache.spectralInfo) {
+      try { labCache.spectralInfo = await apiGet("/api/spectral/conditions?include_spd=true", { signal: ctx.signal }); } catch (_) {}
     }
-    const conds = spectralInfo?.conditions || [];
+    if (!ctx.isActive()) return;
+    const conds = labCache.spectralInfo?.conditions || [];
 
-    if (extra) {
-      extra.innerHTML = `
-        <div class="sec-title">勾选叠加对比的光源 SPD</div>
-        <div style="display:flex;flex-direction:column;gap:5px">
+    if (rebuildLeft) {
+      const spdHtml = `
+        <div style="display:flex;flex-direction:column;gap:6px">
           ${conds
             .map(
               (c) => `<label class="row" style="font-size:12px;cursor:pointer">
-                <input type="checkbox" data-spd-chk="${esc(c.id)}" ${selectedSpds.has(c.id) ? "checked" : ""}>
+                <input type="checkbox" data-spd-chk="${esc(c.id)}" ${labCache.selectedSpds.has(c.id) ? "checked" : ""}>
                 <span class="mono">${esc(c.id)}</span>
                 <span style="color:var(--label-3);font-size:11px">${esc(c.category)}</span>
               </label>`
@@ -461,16 +645,33 @@ export async function renderLabView(stage, leftPanel, ctx) {
             .join("")}
         </div>
       `;
-      extra.querySelectorAll("[data-spd-chk]").forEach((chk) => {
+      leftPanel.innerHTML = disclosure("勾选叠加对比的光源 SPD", spdHtml, true, "lab.spdSelect");
+      bindDisclosures(leftPanel);
+
+      if (leftActions) {
+        leftActions.hidden = false;
+        leftActions.innerHTML = `
+          <button class="btn btn-primary btn-block" id="spd-reset" type="button">
+            ${icon("refresh")}<span>恢复默认光源组</span>
+          </button>
+        `;
+        leftActions.querySelector("#spd-reset").addEventListener("click", () => {
+          labCache.selectedSpds.clear();
+          DEFAULT_SPDS.forEach((id) => labCache.selectedSpds.add(id));
+          renderSpectralSub(true);
+        });
+      }
+
+      leftPanel.querySelectorAll("[data-spd-chk]").forEach((chk) => {
         chk.addEventListener("change", () => {
-          if (chk.checked) selectedSpds.add(chk.dataset.spdChk);
-          else selectedSpds.delete(chk.dataset.spdChk);
-          renderSpectralSub(null);
+          if (chk.checked) labCache.selectedSpds.add(chk.dataset.spdChk);
+          else labCache.selectedSpds.delete(chk.dataset.spdChk);
+          renderSpectralSub(false);
         });
       });
     }
 
-    const activeSeries = conds.filter((c) => selectedSpds.has(c.id) && Array.isArray(c.values));
+    const activeSeries = conds.filter((c) => labCache.selectedSpds.has(c.id) && Array.isArray(c.values));
     stage.innerHTML = `
       <div class="card">
         <div class="card-head">
@@ -479,7 +680,7 @@ export async function renderLabView(stage, leftPanel, ctx) {
             <div class="card-sub">M1 原生 1nm CMF × 5nm SPD 公共网格梯形积分，精确捕捉 FL11 与 LED 窄带尖峰</div>
           </div>
         </div>
-        <canvas id="lab-spd-canvas" style="width:100%;height:260px;display:block"></canvas>
+        <canvas id="lab-spd-canvas" style="width:100%;height:280px;display:block"></canvas>
       </div>
 
       <div class="card">
@@ -490,8 +691,8 @@ export async function renderLabView(stage, leftPanel, ctx) {
             <tbody>
               ${conds
                 .map(
-                  (c) => `
-                <tr>
+                  (c, idx) => `
+                <tr class="clickable" data-spd-row="${idx}">
                   <td class="mono"><strong>${esc(c.id)}</strong></td>
                   <td>${esc(c.label || "")}</td>
                   <td><span class="proc-chip">${esc(c.category || "")}</span></td>
@@ -512,85 +713,191 @@ export async function renderLabView(stage, leftPanel, ctx) {
       draw();
       cleanups.push(observeRedraw(cSpd, draw));
     }
+
+    stage.querySelectorAll("tr[data-spd-row]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const c = conds[Number(tr.dataset.spdRow)];
+        if (!c) return;
+        stage.querySelectorAll("tr[data-spd-row]").forEach((r) =>
+          r.classList.toggle("is-selected", r === tr)
+        );
+        setSelection({
+          title: `照明体 · ${c.id}`,
+          rows: [
+            ["名称与色温", c.label || "—"],
+            ["类别", c.category || "—"],
+            ["波段范围", Array.isArray(c.wavelengths) && c.wavelengths.length ? `${c.wavelengths[0]}–${c.wavelengths[c.wavelengths.length - 1]} nm` : "—"],
+            ["采样点数", Array.isArray(c.wavelengths) ? String(c.wavelengths.length) : "—"],
+          ],
+        });
+      });
+    });
   }
 
   /* ---------- 子台 4：2AFC 主观盲评与 Bradley–Terry 偏好学习 ---------- */
-  async function render2afcSub(extra) {
+  async function render2afcSub(rebuildLeft = true) {
+    runSubCleanups();
     const proc = getActiveProcess();
+
+    renderToolbar(
+      `<button class="btn btn-sm" id="bt-more-menu" type="button" aria-expanded="false"><span>更多</span>${icon("chevronD")}</button>`,
+      (endEl) => {
+        const moreBtn = endEl.querySelector("#bt-more-menu");
+        moreBtn?.addEventListener("click", () => {
+          const menu = document.createElement("div");
+          menu.style.display = "flex";
+          menu.style.flexDirection = "column";
+          menu.style.gap = "4px";
+          menu.innerHTML = `
+            <button class="popover-menu-btn danger" id="bt-clear" type="button">
+              ${icon("trash")}<span>清空当前工艺 2AFC 记录</span>
+            </button>
+          `;
+          const pop = popover(moreBtn, menu, { placement: "bottom-end" });
+          if (!pop) return;
+          menu.querySelector("#bt-clear")?.addEventListener("click", async () => {
+            pop.close({ restoreFocus: false });
+            const ok = await confirmDanger({
+              title: "清空 2AFC 主观盲评记录？",
+              message: "将重置当前工艺下的全部盲评投票与 Bradley–Terry 排名。",
+              confirmText: "确认清空",
+            });
+            if (!ok) return;
+            await apiDelete(`/api/qc/preferences/2afc${proc ? `?process_id=${encodeURIComponent(proc.id)}` : ""}`);
+            toast("已清空 2AFC 盲评记录", "ok");
+            render2afcSub(false);
+          });
+        });
+      }
+    );
+
     try {
       btRanking = await apiGet(
-        `/api/qc/preferences/2afc/ranking?scene_type=${encodeURIComponent(btScene)}${proc ? `&process_id=${encodeURIComponent(proc.id)}` : ""}`,
+        `/api/qc/preferences/2afc/ranking?scene_type=${encodeURIComponent(labCache.btScene)}${proc ? `&process_id=${encodeURIComponent(proc.id)}` : ""}`,
         { signal: ctx.signal }
       );
     } catch (_) { btRanking = null; }
+    if (!ctx.isActive()) return;
 
-    if (extra) {
-      extra.innerHTML = `
-        <div class="sec-title">盲评场景选择</div>
+    if (rebuildLeft) {
+      const afcHtml = `
         <div class="field">
-          <label>图像场景类别</label>
+          <label for="bt-scene">图像场景类别</label>
           <select class="input" id="bt-scene">
-            ${SCENE_LIST.map(([id, lb]) => `<option value="${id}" ${btScene === id ? "selected" : ""}>${lb}</option>`).join("")}
+            ${SCENE_LIST.map(([id, lb]) => `<option value="${id}" ${labCache.btScene === id ? "selected" : ""}>${lb}</option>`).join("")}
           </select>
         </div>
         <div class="field">
-          <label>对比算法 A</label>
+          <label for="bt-ma">对比算法 A</label>
           <select class="input" id="bt-ma">
-            ${GMA_LIST.map((m) => `<option value="${m}" ${pairA === m ? "selected" : ""}>${m}</option>`).join("")}
+            ${GMA_LIST.map((m) => `<option value="${m}" ${labCache.pairA === m ? "selected" : ""}>${m}</option>`).join("")}
           </select>
         </div>
         <div class="field">
-          <label>对比算法 B</label>
+          <label for="bt-mb">对比算法 B</label>
           <select class="input" id="bt-mb">
-            ${GMA_LIST.map((m) => `<option value="${m}" ${pairB === m ? "selected" : ""}>${m}</option>`).join("")}
+            ${GMA_LIST.map((m) => `<option value="${m}" ${labCache.pairB === m ? "selected" : ""}>${m}</option>`).join("")}
           </select>
         </div>
-        <button class="btn btn-sm btn-danger btn-block" id="bt-clear" type="button">清空当前工艺 2AFC 记录</button>
       `;
-      extra.querySelector("#bt-scene").addEventListener("change", (e) => { btScene = e.target.value; render2afcSub(extra); });
-      extra.querySelector("#bt-ma").addEventListener("change", (e) => { pairA = e.target.value; render2afcSub(null); });
-      extra.querySelector("#bt-mb").addEventListener("change", (e) => { pairB = e.target.value; render2afcSub(null); });
-      extra.querySelector("#bt-clear").addEventListener("click", async () => {
-        await apiDelete(`/api/qc/preferences/2afc${proc ? `?process_id=${encodeURIComponent(proc.id)}` : ""}`);
-        toast("已清空 2AFC 盲评记录", "ok");
-        render2afcSub(extra);
-      });
+      leftPanel.innerHTML = disclosure("盲评场景与算法对", afcHtml, true, "lab.2afc");
+      bindDisclosures(leftPanel);
+
+      if (leftActions) {
+        leftActions.hidden = false;
+        leftActions.innerHTML = `
+          <button class="btn btn-primary btn-block" id="bt-next-pair" type="button">
+            ${icon("swap")}<span>换一组对比组合</span>
+          </button>
+        `;
+        leftActions.querySelector("#bt-next-pair").addEventListener("click", () => {
+          const idxA = GMA_LIST.indexOf(labCache.pairA);
+          const idxB = GMA_LIST.indexOf(labCache.pairB);
+          let nextB = (idxB + 1) % GMA_LIST.length;
+          let nextA = idxA;
+          if (nextB === nextA) {
+            nextA = (nextA + 1) % GMA_LIST.length;
+            nextB = (nextA + 1) % GMA_LIST.length;
+          }
+          labCache.pairA = GMA_LIST[nextA];
+          labCache.pairB = GMA_LIST[nextB];
+          render2afcSub(true);
+        });
+      }
+
+      leftPanel.querySelector("#bt-scene").addEventListener("change", (e) => { labCache.btScene = e.target.value; render2afcSub(false); });
+      leftPanel.querySelector("#bt-ma").addEventListener("change", (e) => { labCache.pairA = e.target.value; render2afcSub(false); });
+      leftPanel.querySelector("#bt-mb").addEventListener("change", (e) => { labCache.pairB = e.target.value; render2afcSub(false); });
     }
 
     const vote = async (winner) => {
-      if (pairA === pairB) return toast("请选择两个不同的 GMA 算法进行对比", "warn");
+      if (labCache.pairA === labCache.pairB) return toast("请选择两个不同的 GMA 算法进行对比", "warn");
       try {
         const res = await apiPost("/api/qc/preferences/2afc", {
-          method_a: pairA,
-          method_b: pairB,
+          method_a: labCache.pairA,
+          method_b: labCache.pairB,
           winner,
-          scene_type: btScene,
+          scene_type: labCache.btScene,
           observer: "工程师",
           process_id: proc?.id || "",
         });
         btRanking = res.ranking;
-        // 自动轮换下一对盲评组合
-        const nextIdx = (GMA_LIST.indexOf(pairB) + 1) % GMA_LIST.length;
-        pairB = GMA_LIST[nextIdx] === pairA ? GMA_LIST[(nextIdx + 1) % GMA_LIST.length] : GMA_LIST[nextIdx];
+        const nextIdx = (GMA_LIST.indexOf(labCache.pairB) + 1) % GMA_LIST.length;
+        labCache.pairB = GMA_LIST[nextIdx] === labCache.pairA ? GMA_LIST[(nextIdx + 1) % GMA_LIST.length] : GMA_LIST[nextIdx];
         toast("已记录主观盲评投票", "ok");
-        render2afcSub(leftPanel.querySelector("#lab-left-extra"));
+        render2afcSub(true);
       } catch (e) { toast(e.message || "提交失败", "err"); }
     };
+
+    const rankingList = btRanking?.ranking || [];
+    const statOf = (method) => rankingList.find((r) => r.method === method);
+    const statA = statOf(labCache.pairA);
+    const statB = statOf(labCache.pairB);
 
     stage.innerHTML = `
       <div class="card">
         <div class="card-head">
           <div>
-            <div class="card-title">${icon("compare")}2AFC 盲评两两投票（${esc(btRanking?.scene_label || btScene)}）</div>
+            <div class="card-title">${icon("compare")}2AFC 盲评两两投票（${esc(btRanking?.scene_label || labCache.btScene)}）</div>
             <div class="card-sub">无需绝对打分，仅需判断 A 与 B 哪张视觉映射更自然，自动经 Bradley–Terry MLE 沉淀场景最优 GMA</div>
           </div>
           <span class="badge badge-green">场景推荐：${esc(btRanking?.recommended_gma || "cam16_ucs")}</span>
         </div>
 
-        <div class="grid-3" style="margin-top:8px">
-          <button class="btn btn-primary" id="vote-a" type="button">A 更佳（${esc(pairA)}）</button>
+        <div class="afc-pair-grid">
+          <div class="afc-slot">
+            <div>
+              <div class="row" style="justify-content:space-between;margin-bottom:6px">
+                <span class="badge badge-blue">候选 A</span>
+                <span class="mono" style="font-size:11px;color:var(--label-2)">${statA ? `胜 ${statA.wins}/${statA.trials}` : "—"}</span>
+              </div>
+              <div style="font-size:15px;font-weight:700;margin-bottom:4px">${esc(labCache.pairA)}</div>
+              <div style="font-size:12px;color:var(--label-2)">${esc(GMA_DESC[labCache.pairA] || "")}</div>
+            </div>
+            <div class="mono" style="font-size:11px;color:var(--label-3);margin-top:10px">
+              BT 偏好分：${statA ? statA.bt_score : "—"} · 强度 ${statA ? `${(statA.strength * 100).toFixed(1)}%` : "—"}
+            </div>
+          </div>
+
+          <div class="afc-slot">
+            <div>
+              <div class="row" style="justify-content:space-between;margin-bottom:6px">
+                <span class="badge badge-blue">候选 B</span>
+                <span class="mono" style="font-size:11px;color:var(--label-2)">${statB ? `胜 ${statB.wins}/${statB.trials}` : "—"}</span>
+              </div>
+              <div style="font-size:15px;font-weight:700;margin-bottom:4px">${esc(labCache.pairB)}</div>
+              <div style="font-size:12px;color:var(--label-2)">${esc(GMA_DESC[labCache.pairB] || "")}</div>
+            </div>
+            <div class="mono" style="font-size:11px;color:var(--label-3);margin-top:10px">
+              BT 偏好分：${statB ? statB.bt_score : "—"} · 强度 ${statB ? `${(statB.strength * 100).toFixed(1)}%` : "—"}
+            </div>
+          </div>
+        </div>
+
+        <div class="afc-vote-bar">
+          <button class="btn btn-primary" id="vote-a" type="button">A 更佳（${esc(labCache.pairA)}）</button>
           <button class="btn" id="vote-tie" type="button">两者接近（持平）</button>
-          <button class="btn btn-primary" id="vote-b" type="button">B 更佳（${esc(pairB)}）</button>
+          <button class="btn btn-primary" id="vote-b" type="button">B 更佳（${esc(labCache.pairB)}）</button>
         </div>
       </div>
 
@@ -603,10 +910,10 @@ export async function renderLabView(stage, leftPanel, ctx) {
           <table class="tbl">
             <thead><tr><th>排名</th><th>GMA 算法</th><th>BT 偏好分</th><th>95% 置信区间</th><th>偏好强度 π</th><th>胜场 / 场次</th></tr></thead>
             <tbody>
-              ${(btRanking?.ranking || [])
+              ${rankingList
                 .map(
                   (r, i) => `
-                <tr class="${i === 0 && (btRanking?.total_trials || 0) > 0 ? "is-best" : ""}">
+                <tr class="clickable ${i === 0 && (btRanking?.total_trials || 0) > 0 ? "is-best" : ""}" data-bt-idx="${i}">
                   <td>#${i + 1}</td>
                   <td><strong>${esc(r.method)}</strong></td>
                   <td class="mono">${r.bt_score}</td>
@@ -626,14 +933,41 @@ export async function renderLabView(stage, leftPanel, ctx) {
     stage.querySelector("#vote-a")?.addEventListener("click", () => vote("a"));
     stage.querySelector("#vote-tie")?.addEventListener("click", () => vote("tie"));
     stage.querySelector("#vote-b")?.addEventListener("click", () => vote("b"));
+    stage.querySelectorAll("tr[data-bt-idx]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const r = rankingList[Number(tr.dataset.btIdx)];
+        if (!r) return;
+        stage.querySelectorAll("tr[data-bt-idx]").forEach((row) =>
+          row.classList.toggle("is-selected", row === tr)
+        );
+        setSelection({
+          title: `2AFC · ${r.method}`,
+          rows: [
+            ["算法说明", GMA_DESC[r.method] || "—"],
+            ["BT 偏好分", String(r.bt_score)],
+            ["95% 置信区间", `[${r.ci95[0]}, ${r.ci95[1]}]`],
+            ["偏好强度 π", `${(r.strength * 100).toFixed(1)}%`],
+            ["胜场 / 场次", `${r.wins} / ${r.trials}`],
+          ],
+        });
+      });
+    });
   }
 
-  renderLeft();
-  await renderSub();
+  async function renderCurrentSub(rebuildLeft = true) {
+    if (activeSub === "icc") await renderIccSub(rebuildLeft);
+    else if (activeSub === "display") await renderDisplaySub(rebuildLeft);
+    else if (activeSub === "spectral") await renderSpectralSub(rebuildLeft);
+    else await render2afcSub(rebuildLeft);
+  }
+
+  await renderCurrentSub(true);
 
   const unsub = subscribe((topic) => {
     if (!ctx.isActive()) return;
-    if (topic === "process" && (activeSub === "icc" || activeSub === "2afc")) renderSub();
+    if (topic === "process" && (activeSub === "icc" || activeSub === "2afc")) {
+      renderCurrentSub(false);
+    }
   });
   return () => { unsub(); runSubCleanups(); };
 }
