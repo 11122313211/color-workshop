@@ -418,3 +418,25 @@ def test_engine_and_k_manifold_api_endpoints(api_client, process_factory):
     assert sp["output_mode"] == "CMYK"
     assert sp["gamut_warning"]["method"] == "cam16_ucs_cross_media"
     assert "status" in sp["softproof"]
+
+
+def test_appearance_returns_lab_d50_for_rgb_and_passthrough(api_client):
+    """V0.15 D4：/api/engine/appearance 返回 lab_d50（sRGB 白点≈[100,0,0]，lab_d50 输入原样回传）。"""
+    r_rgb = api_client.post(
+        "/api/engine/appearance",
+        json={"rgb": [1.0, 1.0, 1.0], "rgb_space": "srgb", "src_vc": "display_srgb_d65", "dst_vc": "print_booth_d50"},
+    )
+    assert r_rgb.status_code == 200
+    lab_white = r_rgb.json()["lab_d50"]
+    assert len(lab_white) == 3
+    assert lab_white[0] == pytest.approx(100.0, abs=0.5)
+    assert lab_white[1] == pytest.approx(0.0, abs=0.5)
+    assert lab_white[2] == pytest.approx(0.0, abs=0.5)
+
+    target_lab = [52.345, -18.75, 24.125]
+    r_lab = api_client.post(
+        "/api/engine/appearance",
+        json={"lab_d50": target_lab, "src_vc": "display_srgb_d65", "dst_vc": "print_booth_d50"},
+    )
+    assert r_lab.status_code == 200
+    assert r_lab.json()["lab_d50"] == target_lab

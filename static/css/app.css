@@ -613,7 +613,9 @@ button.sb-item:hover { background: var(--surface-2); color: var(--label); }
 .tbl td.wrap-cell { white-space: normal; max-width: 220px; }
 .tbl th { font-size: 11px; color: var(--label-2); font-weight: 600; background: var(--surface-2); }
 .tbl tr.is-best td { background: var(--green-soft); }
+.tbl tr.is-selected td { background: var(--accent-soft); }
 .tbl tr.clickable:hover td { background: var(--surface-2); cursor: pointer; }
+.tbl tr.clickable.is-selected:hover td { background: var(--accent-soft); }
 
 .dropzone {
   border: 1.5px dashed var(--separator-strong);
@@ -627,12 +629,25 @@ button.sb-item:hover { background: var(--surface-2); color: var(--label); }
 }
 .dropzone:hover, .dropzone.drag { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 
-/* ---------- 分屏对比画布（输入↔输出软打样） ---------- */
+/* ---------- 分屏对比画布（输入↔输出软打样：直接拖分割线 + 缩放平移 + 真实取色准星） ---------- */
+.toolbar-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--separator);
+  flex-shrink: 0;
+}
+.toolbar-readout {
+  min-width: 42px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--label-2);
+}
+
 .compare-stage {
   position: relative;
   width: 100%;
-  min-height: 300px;
-  max-height: 520px;
+  height: calc(100dvh - var(--header-h) - var(--toolbar-h) - var(--statusbar-h) - 190px);
+  min-height: 360px;
   background: repeating-conic-gradient(var(--surface-3) 0% 25%, var(--surface-2) 0% 50%) 50% / 16px 16px;
   border: 1px solid var(--separator);
   border-radius: var(--radius-sm);
@@ -640,19 +655,24 @@ button.sb-item:hover { background: var(--surface-2); color: var(--label); }
   display: flex;
   align-items: center;
   justify-content: center;
+  cursor: crosshair;
 }
+.compare-stage.is-space-pan { cursor: grab; }
+.compare-stage.is-panning { cursor: grabbing; }
 .compare-wrap {
   position: relative;
-  display: inline-block;
+  display: block;
+  flex-shrink: 0;
   max-width: 100%;
-  max-height: 500px;
+  max-height: 100%;
   user-select: none;
+  transform-origin: center center;
+  will-change: transform;
 }
 .compare-wrap img {
   display: block;
-  max-width: 100%;
-  max-height: 490px;
-  object-fit: contain;
+  width: 100%;
+  height: 100%;
 }
 .compare-overlay {
   position: absolute;
@@ -660,15 +680,76 @@ button.sb-item:hover { background: var(--surface-2); color: var(--label); }
   overflow: hidden;
   pointer-events: none;
 }
+.compare-overlay img {
+  width: 100%;
+  height: 100%;
+}
 .compare-divider {
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 2px;
-  background: #fff;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
-  pointer-events: none;
+  width: 12px;
+  margin-left: -6px;
+  cursor: ew-resize;
+  z-index: 4;
 }
+.compare-divider::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+}
+.compare-handle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 22px;
+  height: 22px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--surface);
+  border: 2px solid var(--accent);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  outline: none;
+}
+.compare-handle::before,
+.compare-handle::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  border-top: 1.5px solid var(--accent);
+  border-right: 1.5px solid var(--accent);
+}
+.compare-handle::before { left: 4px; transform: translateY(-50%) rotate(-135deg); }
+.compare-handle::after { right: 4px; transform: translateY(-50%) rotate(45deg); }
+.compare-handle:focus-visible { box-shadow: 0 0 0 3px var(--accent-soft), 0 2px 6px rgba(0, 0, 0, 0.35); }
+
+.compare-crosshair {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  margin-top: -6px;
+  pointer-events: none;
+  z-index: 3;
+}
+.compare-crosshair::before,
+.compare-crosshair::after {
+  content: "";
+  position: absolute;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.75);
+}
+.compare-crosshair::before { left: 0; right: 0; top: 5px; height: 2px; }
+.compare-crosshair::after { top: 0; bottom: 0; left: 5px; width: 2px; }
+
 .compare-tag {
   position: absolute;
   top: 8px;
@@ -679,6 +760,7 @@ button.sb-item:hover { background: var(--surface-2); color: var(--label); }
   background: rgba(0, 0, 0, 0.65);
   color: #fff;
   pointer-events: none;
+  z-index: 5;
 }
 .compare-tag.left { left: 8px; }
 .compare-tag.right { right: 8px; }

@@ -184,8 +184,11 @@ def evaluate_appearance(req: AppearanceRequest):
 
         if req.xyz100 is not None:
             xyz_src = np.asarray(req.xyz100, dtype=np.float64)
+            xyz_d50 = adapt_xyz_bradford(xyz_src, vc_s.white_xyz_array, WHITE_POINT_XYZ100["D50"])
+            lab_d50_out = [round(float(v), 3) for v in xyz100_to_lab_d50(xyz_d50)]
             xyz_d65 = adapt_xyz_bradford(xyz_src, vc_s.white_xyz_array, WHITE_POINT_XYZ100["D65"])
         elif req.lab_d50 is not None:
+            lab_d50_out = [float(v) for v in req.lab_d50]
             xyz_d50 = lab_d50_to_xyz100(np.asarray(req.lab_d50, dtype=np.float64))
             xyz_src = adapt_xyz_bradford(xyz_d50, WHITE_POINT_XYZ100["D50"], vc_s.white_xyz_array)
             xyz_d65 = adapt_xyz_bradford(xyz_d50, WHITE_POINT_XYZ100["D50"], WHITE_POINT_XYZ100["D65"])
@@ -195,6 +198,8 @@ def evaluate_appearance(req: AppearanceRequest):
                 arr = arr / 255.0
             xyz_native, illum = rgb_to_xyz100(arr, req.rgb_space)
             native_w = WHITE_POINT_XYZ100[illum]
+            xyz_d50 = adapt_xyz_bradford(xyz_native, native_w, WHITE_POINT_XYZ100["D50"])
+            lab_d50_out = [round(float(v), 3) for v in xyz100_to_lab_d50(xyz_d50)]
             xyz_src = adapt_xyz_bradford(xyz_native, native_w, vc_s.white_xyz_array)
             xyz_d65 = adapt_xyz_bradford(xyz_native, native_w, WHITE_POINT_XYZ100["D65"])
         else:
@@ -213,6 +218,7 @@ def evaluate_appearance(req: AppearanceRequest):
     return {
         "src_viewing": vc_s.to_dict(),
         "dst_viewing": vc_d.to_dict(),
+        "lab_d50": lab_d50_out,
         "xyz100_src": [round(float(v), 4) for v in xyz_src],
         "cam16": {
             "J": round(float(cam["J"]), 4),

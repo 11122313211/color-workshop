@@ -164,6 +164,30 @@ export async function updateProbeLab(lab, label = "") {
   }
 }
 
+export async function updateProbeRgb(rgb01, rgbSpace = "srgb", label = "") {
+  if (!Array.isArray(rgb01) || rgb01.length !== 3) return;
+  const clean = rgb01.map((v) => Math.min(1, Math.max(0, Number(v) || 0)));
+  if (label) state.probe.label = label;
+  const seq = ++probeSeq;
+  try {
+    const res = await apiPost("/api/engine/appearance", {
+      rgb: clean,
+      rgb_space: rgbSpace || "srgb",
+      src_vc: state.srcViewing,
+      dst_vc: state.dstViewing,
+    });
+    if (seq === probeSeq) {
+      if (Array.isArray(res?.lab_d50) && res.lab_d50.length === 3) {
+        state.probe.lab = res.lab_d50.map((v) => Number(v) || 0);
+      }
+      state.probe.appearance = res;
+      emit("probe");
+    }
+  } catch (_) {
+    if (seq === probeSeq) emit("probe");
+  }
+}
+
 export async function bootstrapState() {
   await Promise.all([
     refreshProcesses(),
