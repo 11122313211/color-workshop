@@ -42,6 +42,10 @@ jobs:
           color-workshop --version
           color-workshop doctor --json
 
+      - name: Verify frontend ES module syntax
+        run: |
+          python -c "import pathlib, subprocess, sys; files = sorted(pathlib.Path('static/js').rglob('*.js')); bad = [f for f in files if subprocess.run(['node', '--check', str(f)]).returncode != 0]; print(f'Checked {len(files)} JS modules'); sys.exit(1 if bad else 0)"
+
       - name: Run full automated test suite
         run: pytest -q
 

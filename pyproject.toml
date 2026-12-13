@@ -5,11 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "color-workshop"
 dynamic = ["version"]
-description = "面向印前工程的色彩数值优化与光谱证据闭环平台"
+description = "面向印刷色彩工程的跨媒介色貌映射、约束分色与小样本闭环飞轮平台"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"
-keywords = ["color-management", "icc", "prepress", "cmyk", "ciede2000", "cgats", "cxf", "pdfx"]
+keywords = ["color-management", "icc", "prepress", "cmyk", "ciede2000", "ciecam16", "cgats", "cxf", "3d-lut"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Manufacturing",

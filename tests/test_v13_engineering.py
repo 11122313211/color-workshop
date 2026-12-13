@@ -36,12 +36,18 @@ from app.services.filedb import JsonStore, interprocess_file_lock
 
 
 def test_version_single_source_of_truth(api_client):
+    root = Path(__file__).resolve().parents[1]
     assert __version__ == "0.15.0"
     assert fastapi_app.version == __version__
     health = api_client.get("/api/health").json()
     assert health["version"] == __version__
-    html = (Path(__file__).resolve().parents[1] / "static" / "index.html").read_text(encoding="utf-8")
+    html = (root / "static" / "index.html").read_text(encoding="utf-8")
     assert f"v{__version__}" in html
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert f"v{__version__}" in readme
+    assert not (root / "pytest.ini").exists(), "pytest 配置应统一归口在 pyproject.toml，避免重复配置静默覆盖"
+    main_js = (root / "static" / "js" / "main.js").read_text(encoding="utf-8")
+    assert "DOCTOR_CHECK_LABELS[c.id]" in main_js
 
 
 def test_config_handles_invalid_env_gracefully(monkeypatch):

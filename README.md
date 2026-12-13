@@ -1,4 +1,4 @@
-# 色彩工坊（Color Workshop · v0.14.0）
+# 色彩工坊（Color Workshop · v0.15.0）
 
 [![CI](https://github.com/11122313211/color-workshop/actions/workflows/ci.yml/badge.svg)](https://github.com/11122313211/color-workshop/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776ab?logo=python&logoColor=white)](./requirements.txt)
@@ -34,7 +34,7 @@ flowchart LR
 | **M1 · 纯浮点色彩科学底座** | 纯 NumPy `float64` ICC 评估引擎（`mft1`/`mft2`/`mAB`/`mBA`/Matrix-TRC/Gray-TRC，广义 Kuhn 单纯形四面体/五胞体与多线性插值，打破 8-bit 地板）；Morovič 非凸 3D **SMGBD** 真实体积与 **CIE 1976 `u'v'`** 均匀色度覆盖率；原生 1nm CMF × 5nm SPD 公共网格梯形积分 + **CIE 15:2018 9 种标准 LED 照明体**；Sharma 2005 全 33 对 CIEDE2000 权威基准。 |
 | **M2 · 跨媒介色貌、感知 GMA 与 DeviceLink** | **CIECAM16 / CAM16-UCS**（CIE 248:2022，含 ISO 3664 P1/P2 灯箱、GB/T 41466 软打样屏与实测显示器派生观察条件）、**JzAzBz**（Safdar 2017 + C¹ 高光滚降）与 Oklab；非凸 CAM16-UCS SMGBD 驱动 4 种感知 GMA（`hpmin_de` / `cusp` / `sgck` / `cam16_ucs`，最大色相偏移 `0.000°`）；**1D 同色异谱 K-流形**与 7 种 GCR + TAC 约束分色（附 `‖∂Lab/∂x‖_F` 漂移灵敏度）；工业标准 **Adobe `.cube` 3D LUT（9³/17³/33³）** 导出与整图四面体软打样/分色。 |
 | **M3 · 小样本数据驱动闭环飞轮** | 三层渐进校准：**L1 SCCA（ISO 15339）** → **L2 1D PCHIP 保单调 TVI** → **L3 4D Matérn-3/2 GPR / TPS 残差场**（解析 LOOCV 防过拟合门禁），28 色块离线消融将 1,000 未见色块均值 ΔE00 从 `4.033` 降至 **`0.208`（-94.8%）**；**Kriging Believer 主动采样**推荐高不确定度增补色块并导出 CGATS 目标单；显示器全色块 `RGB→XYZ` 校准、校色 `.cube` 导出与时间序列亮度漂移预测；**2AFC 主观盲评 + Bradley–Terry MLE** 场景 GMA 推荐。 |
-| **M4 · 四面板色彩工程工作台** | ISO 3664 中性灰工作台：固定天头（全局工艺/飞轮/观色条件联动）+ 可折叠左参数栏 + 自适应主画布 + 右侧实时色貌探针检查器；4 大工作区（**输入↔输出映射** / **分色与 K-流形** / **飞轮与校准闭环** / **设备与光谱实验室**）；**3D 非凸色域视口**与**CIECAM16 色貌探针**默认停靠零遮挡，支持一键弹出为可拖拽、自由缩放、贴边最小化的画中画浮窗。 |
+| **M4 · 四面板色彩工程工作台** | ISO 3664 中性灰工作台：`48px` 普通流天头（全局工艺/观色条件联动与窄屏溢出菜单）+ `40px` 吸顶工作区工具条 + 可拖拽调宽左右侧栏（`1024–1439px` 右栏收为 `44px` 图标轨）+ `24px` 底部状态条（飞轮状态、显示器门禁、自诊断、上次运算耗时与浮窗托盘）；4 大工作区（**输入↔输出映射** 含 3×3 真实像素取色与分屏拖拽 / **分色与 K-流形** 双模式 / **飞轮与校准闭环** / **设备与光谱实验室**）；**3D 非凸色域视口**与**CIECAM16 色貌探针**默认停靠零遮挡，支持弹出为主区受限、可八向缩放、边缘吸附、最小化至托盘且持久化记忆的浮窗。 |
 
 ---
 
@@ -86,9 +86,10 @@ color-workshop/
 ├── benchmarks/
 │   ├── color_science_refs.py      # Sharma 2005 · CIE 15 · CIE 248:2022 CAM16 · Safdar 2017 JzAzBz 基准向量
 │   └── run_flywheel_ablation.py   # 1,000 色块离线消融收敛验证脚本
+├── docs/                    # 业务逻辑与架构说明、v0.15 规划/记录与历史文档归档（见 docs/README.md）
 ├── static/
-│   ├── index.html           # M4 四面板色彩工程工作台外壳
-│   ├── css/app.css          # ISO 3664 中性灰设计系统与可弹出画中画样式
+│   ├── index.html           # v0.15 工作台外壳（天头/工具条/三栏/图标轨/底部状态条）
+│   ├── css/app.css          # ISO 3664 中性灰设计系统与主区受限浮窗样式
 │   └── js/                  # state.js · float-widget.js · inspector.js · charts.js · views/{bridge,separation,flywheel,lab}.js
-└── tests/                   # 248+ 自动化测试（含 M1/M2/M3/M4 专项验证与精度基线）
+└── tests/                   # 255+ 自动化测试（含 M1/M2/M3/M4 专项验证、v0.15 布局契约与精度基线）
 ```
