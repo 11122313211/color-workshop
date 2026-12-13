@@ -61,6 +61,7 @@ class ParsedPatch:
     lab: list[float] | None = None
     xyz: list[float] | None = None
     rgb: list[float] | None = None
+    cmyk: list[float] | None = None
     spectral: dict[int, float] | None = None
     densities: dict[str, float] | None = None
     #: 由光谱积分得到的 Lab（D50/2° 或文件声明条件），供复测比对与下游展示
@@ -328,6 +329,7 @@ def _parse_cgats(text: str) -> ParsedFile:
         lab_parts: dict[str, float] = {}
         xyz_parts: dict[str, float] = {}
         rgb_parts: dict[str, float] = {}
+        cmyk_parts: dict[str, float] = {}
         for idx, up in enumerate(fields_upper):
             if up == "SAMPLE_NAME":
                 continue
@@ -340,6 +342,8 @@ def _parse_cgats(text: str) -> ParsedFile:
                 xyz_parts[up] = val
             elif up in ("RGB_R", "RGB_G", "RGB_B"):
                 rgb_parts[up] = val
+            elif up in ("CMYK_C", "CMYK_M", "CMYK_Y", "CMYK_K"):
+                cmyk_parts[up] = val
             else:
                 m = _SPECTRAL_RE.match(up)
                 if m:
@@ -358,6 +362,13 @@ def _parse_cgats(text: str) -> ParsedFile:
             patch.xyz = [xyz_parts["XYZ_X"], xyz_parts["XYZ_Y"], xyz_parts["XYZ_Z"]]
         if len(rgb_parts) == 3:
             patch.rgb = [rgb_parts["RGB_R"], rgb_parts["RGB_G"], rgb_parts["RGB_B"]]
+        if len(cmyk_parts) == 4:
+            patch.cmyk = [
+                cmyk_parts["CMYK_C"],
+                cmyk_parts["CMYK_M"],
+                cmyk_parts["CMYK_Y"],
+                cmyk_parts["CMYK_K"],
+            ]
         out.patches.append(patch)
 
     out.fields = fields

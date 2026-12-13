@@ -393,13 +393,14 @@ def build_process_gamut_boundary(
     intent: str = "relative",
     n_theta: int = 24,
     n_hue: int = 36,
+    forward_override=None,
 ) -> GamutBoundary:
-    """直接从工艺 ICC（经 M1 float64 评估引擎）构建 CAM16-UCS 非凸 SMGBD 边界。"""
+    """直接从工艺 ICC（或激活的 M3 飞轮实测前向模型）构建 CAM16-UCS 非凸 SMGBD 边界。"""
     from ..services.processes import SPACE_CHANNELS
     from ..services.recipe import _build_forward
 
     channels = SPACE_CHANNELS.get(device_space, 3)
-    forward = _build_forward(icc_bytes, channels, intent=intent)
+    forward = forward_override if forward_override is not None else _build_forward(icc_bytes, channels, intent=intent)
     dev_pts = _sample_device_boundary_points(channels)
     labs = forward(dev_pts)
     ucs = lab_d50_to_cam16_ucs(labs, vc)

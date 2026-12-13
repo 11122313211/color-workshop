@@ -17,6 +17,7 @@ from ..models.schemas import (
     RecipeVerifyResponse,
 )
 from ..services.compensation import CompensationStore
+from ..services.flywheel import FlywheelStore
 from ..services.lifecycle import archived_detail, is_archived
 from ..services.processes import ProcessStore
 from ..services.recipe import (
@@ -34,6 +35,7 @@ router = APIRouter(prefix="/api/recipes", tags=["recipes"])
 recipe_store = RecipeStore()
 _processes = ProcessStore()
 _compensations = CompensationStore()
+_flywheels = FlywheelStore()
 
 
 def _ensure_active(proc: dict) -> None:
@@ -51,8 +53,9 @@ def predict(req: RecipePredictRequest):
     icc_bytes = read_icc_or_409(_processes, req.process_id)
     device_space = proc["icc_meta"]["device_space"]
 
-    # 工艺级补偿模型：sha 匹配且样本达标时作用于种子
-    bias = _compensations.bias_for_predict(req.process_id, proc["icc_sha256"])
+    # 优先加载 M3 飞轮校准模型；未建立飞轮时回退旧式工艺补偿偏置
+    fw_model = _flywheels.load_model(req.process_id, icc_bytes, device_space, proc["icc_sha256"])
+    bias = None if fw_model is not None else _compensations.bias_for_predict(req.process_id, proc["icc_sha256"])
     comp_doc = _compensations.get(req.process_id)
     comp_n = int(comp_doc["n"]) if comp_doc else 0
 
@@ -73,6 +76,7 @@ def predict(req: RecipePredictRequest):
                 gcr_strategy=req.gcr_strategy,
                 k_target=req.k_target,
                 k_max=req.k_max,
+                flywheel_model=fw_model,
             )
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
@@ -80,6 +84,11 @@ def predict(req: RecipePredictRequest):
         r["tolerance"] = req.tolerance
         r["label"] = t.label
         r["compensation"] = {"n": comp_n, "applied": bias is not None}
+        r["flywheel"] = {
+            "applied": fw_model is not None,
+            "version": fw_model.version if fw_model is not None else None,
+            "n_patches": int(fw_model.doc.get("n_unique", 0)) if fw_model is not None else 0,
+        }
         total_predictions += r["predictions"]
         computed.append((r, t.label))
 
@@ -122,7 +131,12 @@ def forward(req: ForwardQueryRequest):
     if len(req.values) != channels:
         raise HTTPException(400, f"该工艺需要 {channels} 个通道值（{proc['icc_meta']['device_space']}）")
     icc_bytes = read_icc_or_409(_processes, req.process_id)
-    return ForwardQueryResponse(**forward_query(icc_bytes, proc["icc_meta"]["device_space"], req.values))
+    fw_model = _flywheels.load_model(
+        req.process_id, icc_bytes, proc["icc_meta"]["device_space"], proc["icc_sha256"]
+    )
+    return ForwardQueryResponse(
+        **forward_query(icc_bytes, proc["icc_meta"]["device_space"], req.values, flywheel_model=fw_model)
+    )
 
 
 @router.post("/k-manifold")
@@ -134,7 +148,8 @@ def k_manifold(req: KManifoldRequest):
     if proc["icc_meta"]["device_space"] != "CMYK":
         raise HTTPException(422, "K-流形同色异谱分析仅适用于四色 CMYK 工艺")
     icc_bytes = read_icc_or_409(_processes, req.process_id)
-    bias = _compensations.bias_for_predict(req.process_id, proc["icc_sha256"])
+    fw_model = _flywheels.load_model(req.process_id, icc_bytes, "CMYK", proc["icc_sha256"])
+    bias = None if fw_model is not None else _compensations.bias_for_predict(req.process_id, proc["icc_sha256"])
     result = solve_k_manifold(
         icc_bytes,
         req.lab,
@@ -144,11 +159,14 @@ def k_manifold(req: KManifoldRequest):
         k_max=req.k_max,
         method=req.method.value,
         device_bias=bias,
+        flywheel_model=fw_model,
     )
     return {
         "process_id": req.process_id,
         "process_name": proc["name"],
         "compensation_applied": bias is not None,
+        "flywheel_applied": fw_model is not None,
+        "flywheel_version": fw_model.version if fw_model is not None else None,
         **result,
     }
 

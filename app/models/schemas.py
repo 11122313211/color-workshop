@@ -179,6 +179,7 @@ class RecipeResult(BaseModel):
     lut_points: int
     refine_predictions: int = 0
     compensation: dict | None = Field(None, description="{n, applied} 工艺补偿模型应用状态")
+    flywheel: dict | None = Field(None, description="M3 生产校准飞轮应用状态 {applied, version, n_patches}")
     constraints: dict | None = Field(None, description="M2 TAC/GCR 分色约束与灵敏度摘要")
 
 

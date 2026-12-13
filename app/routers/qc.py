@@ -463,3 +463,79 @@ def delete_measurement(
     if not measurements.delete_session(session_id):
         raise HTTPException(404, "测量会话不存在")
     return {"status": "deleted"}
+
+
+# ---------------------------------------------------------------------------
+# M3 · 2AFC 主观盲评两两对比与 Bradley–Terry GMA 偏好学习路由
+# ---------------------------------------------------------------------------
+
+
+@router.post("/preferences/2afc")
+async def add_2afc_trial(request: Request):
+    """录入一次 2AFC 盲评两两对比（method_a vs method_b -> winner: a/b/tie）。"""
+    from ..services.evaluations import PairwisePreferenceStore
+
+    raw = await read_body_limited(
+        request,
+        MAX_EVAL_JSON_BYTES,
+        too_large_detail="请求体过大（>256KB）",
+    )
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except Exception as e:
+        raise HTTPException(422, "请求体需为合法 JSON") from e
+    if not isinstance(payload, dict):
+        raise HTTPException(422, "请求体需为 JSON 对象")
+    pid = str(payload.get("process_id") or "").strip()
+    if pid:
+        proc = _process_or_none(pid)
+        if proc is not None:
+            _ensure_active(proc)
+
+    store = PairwisePreferenceStore()
+    try:
+        trial = store.add_trial(
+            payload.get("method_a", ""),
+            payload.get("method_b", ""),
+            payload.get("winner", ""),
+            scene_type=payload.get("scene_type", "general"),
+            observer=payload.get("observer", ""),
+            process_id=pid,
+            notes=payload.get("notes", ""),
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return {
+        "trial": trial,
+        "ranking": store.ranking(scene_type=trial["scene_type"], process_id=pid),
+    }
+
+
+@router.get("/preferences/2afc/ranking")
+def get_2afc_ranking(
+    scene_type: str = Query("", description="按场景过滤：general/portrait/packaging/landscape/graphic"),
+    process_id: str = Query("", description="按工艺 id 过滤"),
+):
+    """获取 Bradley–Terry 主观偏好排序、胜率矩阵与场景推荐 GMA。"""
+    from ..services.evaluations import SCENE_LABELS, SCENE_TYPES, PairwisePreferenceStore
+
+    store = PairwisePreferenceStore()
+    res = store.ranking(scene_type=scene_type, process_id=process_id)
+    res["scene_types"] = [{"id": s, "label": SCENE_LABELS[s]} for s in SCENE_TYPES]
+    return res
+
+
+@router.delete("/preferences/2afc")
+def delete_2afc_trials(
+    trial_id: str = Query("", description="删除单条记录；留空按 process_id 清空"),
+    process_id: str = Query("", description="清空指定工艺的 2AFC 记录"),
+):
+    from ..services.evaluations import PairwisePreferenceStore
+
+    store = PairwisePreferenceStore()
+    if trial_id:
+        if not store.delete_trial(trial_id):
+            raise HTTPException(404, "2AFC 记录不存在")
+        return {"status": "deleted", "deleted": 1}
+    removed = store.clear(process_id=process_id)
+    return {"status": "deleted", "deleted": removed}

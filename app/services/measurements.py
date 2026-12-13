@@ -133,6 +133,7 @@ class MeasurementStore:
                 "lab": pt.lab,
                 "xyz": pt.xyz,
                 "rgb": pt.rgb,
+                "cmyk": pt.cmyk,
                 "spectral": ({str(k): v for k, v in pt.spectral.items()} if pt.spectral else None),
                 "densities": pt.densities,
                 "lab_integrated": pt.lab_integrated,

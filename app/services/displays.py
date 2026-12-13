@@ -19,11 +19,23 @@ import calendar
 import hashlib
 import math
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
+import numpy as np
+
+from ..algorithms.appearance import (
+    WHITE_POINT_XYZ100,
+    adapt_xyz_bradford,
+    rgb_to_xyz100,
+    xyz100_to_lab_d50,
+)
+from ..algorithms.core import delta_e_batch
 from .cgats import CgatsParseError, parse_measurement_text
+from .devicelink import SUPPORTED_CUBE_SIZES, format_cube_lut
 from .filedb import JsonStore
+from .flywheel import _fit_gpr_residual, _matern32, _pairwise_dist
 from .processes import DATA_DIR
 
 #: 目标白点允许值
@@ -515,3 +527,316 @@ class DisplayStore:
             doc["is_active"] = False
             doc["updated_at"] = _now()
             self._store.put(doc["id"], doc)
+
+    # -----------------------------------------------------------------------
+    # M3 · 显示器全色块 RGB→XYZ 残差建模、.cube 校准 LUT 导出与时间序列漂移预测
+    # -----------------------------------------------------------------------
+
+    def _load_rgb_xyz_patches(self, display_id: str) -> tuple[dict, np.ndarray, np.ndarray, float]:
+        """读取最近测量文件中的全部 RGB+XYZ 有效色块，返回 (doc, rgb01, xyz100, white_y_raw)。"""
+        doc = self.get(display_id)
+        if doc is None:
+            raise KeyError("显示器档案不存在")
+        raw, _fname, _sha = self.measurement_export(display_id)
+        parsed = parse_measurement_text(raw)
+        rgbs: list[list[float]] = []
+        xyzs: list[list[float]] = []
+        for p in parsed.patches:
+            if (
+                p.rgb and len(p.rgb) == 3
+                and p.xyz and len(p.xyz) == 3
+                and all(math.isfinite(float(v)) for v in p.rgb)
+                and all(math.isfinite(float(v)) for v in p.xyz)
+            ):
+                rgbs.append([float(v) for v in p.rgb])
+                xyzs.append([float(v) for v in p.xyz])
+        if len(rgbs) < 6:
+            raise ValueError("显示器全色块校准建模至少需要 6 个同时包含 RGB 与 XYZ 的实测色块")
+
+        rgb_arr = np.asarray(rgbs, dtype=np.float64)
+        mx = float(np.max(rgb_arr))
+        if mx > 100.5:
+            rgb_arr = np.clip(rgb_arr / 255.0, 0.0, 1.0)
+        elif mx > 1.0 + 1e-6:
+            rgb_arr = np.clip(rgb_arr / 100.0, 0.0, 1.0)
+        else:
+            rgb_arr = np.clip(rgb_arr, 0.0, 1.0)
+
+        xyz_arr = np.asarray(xyzs, dtype=np.float64)
+        white_y = float(np.max(xyz_arr[:, 1]))
+        if white_y <= 1e-6:
+            raise ValueError("测量文件白场 Y 值为零，无法归一化建模")
+        xyz100 = xyz_arr * (100.0 / white_y)
+        return doc, rgb_arr, xyz100, white_y
+
+    def characterize(
+        self,
+        display_id: str,
+        *,
+        target_space: str = "srgb",
+    ) -> dict[str, Any]:
+        """利用全部 RGB+XYZ 实测色块拟合显示器物理 Matrix-Gamma + 3D GPR 残差模型。"""
+        doc, rgb, xyz100, white_y = self._load_rgb_xyz_patches(display_id)
+        wp_name = str((doc.get("targets") or {}).get("white_point") or "D65").upper()
+        if wp_name not in WHITE_POINT_XYZ100:
+            wp_name = "D65"
+        model = _fit_display_forward_model(rgb, xyz100)
+
+        # 与目标标准空间（适配到目标白点）比对未校准色准
+        xyz_tgt, native_illum = rgb_to_xyz100(rgb, target_space)
+        xyz_tgt_wp = adapt_xyz_bradford(
+            xyz_tgt, WHITE_POINT_XYZ100[native_illum], WHITE_POINT_XYZ100[wp_name]
+        )
+        d50_w = WHITE_POINT_XYZ100["D50"]
+        lab_meas_d50 = xyz100_to_lab_d50(adapt_xyz_bradford(xyz100, WHITE_POINT_XYZ100[wp_name], d50_w))
+        lab_tgt_d50 = xyz100_to_lab_d50(adapt_xyz_bradford(xyz_tgt_wp, WHITE_POINT_XYZ100[wp_name], d50_w))
+        de_native = delta_e_batch(lab_meas_d50, lab_tgt_d50, "cie2000")
+
+        # 物理前向拟合残差
+        xyz_pred = model["predict"](rgb)
+        lab_pred_d50 = xyz100_to_lab_d50(adapt_xyz_bradford(xyz_pred, WHITE_POINT_XYZ100[wp_name], d50_w))
+        de_fit = delta_e_batch(lab_pred_d50, lab_meas_d50, "cie2000")
+
+        return {
+            "display_id": display_id,
+            "display_name": doc.get("name", ""),
+            "target_space": target_space.lower(),
+            "target_white_point": wp_name,
+            "n_patches": int(len(rgb)),
+            "white_y_raw": round(white_y, 3),
+            "fitted_gamma": [round(float(g), 3) for g in model["gammas"]],
+            "flare_xyz100": [round(float(v), 4) for v in model["flare"]],
+            "primary_matrix": [[round(float(v), 4) for v in row] for row in model["matrix"]],
+            "gpr_residual_enabled": bool(model["gpr"].get("enabled")),
+            "gpr_loocv_rmse_xyz": model["gpr"].get("loocv_rmse"),
+            "native_accuracy": {
+                "mean_de00": round(float(np.mean(de_native)), 3),
+                "p95_de00": round(float(np.percentile(de_native, 95)), 3),
+                "max_de00": round(float(np.max(de_native)), 3),
+            },
+            "model_fit_accuracy": {
+                "mean_de00": round(float(np.mean(de_fit)), 3),
+                "p95_de00": round(float(np.percentile(de_fit, 95)), 3),
+            },
+            "drift_forecast": forecast_display_drift(doc),
+        }
+
+    def export_calibration_cube(
+        self,
+        display_id: str,
+        *,
+        target_space: str = "srgb",
+        grid_size: int = 17,
+    ) -> dict[str, Any]:
+        """生成显示器校色 3D LUT（目标 RGB → 实测逆向补偿 RGB，Adobe .cube 格式）。"""
+        if grid_size not in SUPPORTED_CUBE_SIZES:
+            raise ValueError(f"grid_size 仅支持 {SUPPORTED_CUBE_SIZES}，得到 {grid_size}")
+        doc, rgb, xyz100, _wy = self._load_rgb_xyz_patches(display_id)
+        wp_name = str((doc.get("targets") or {}).get("white_point") or "D65").upper()
+        if wp_name not in WHITE_POINT_XYZ100:
+            wp_name = "D65"
+        model = _fit_display_forward_model(rgb, xyz100)
+
+        # 构建 3D 目标 RGB 网格并反演实测显示器前向模型
+        axes = np.linspace(0.0, 1.0, grid_size, dtype=np.float64)
+        rr, gg, bb = np.meshgrid(axes, axes, axes, indexing="ij")
+        grid_rgb = np.stack([rr, gg, bb], axis=-1).reshape(-1, 3)
+
+        xyz_tgt, native_illum = rgb_to_xyz100(grid_rgb, target_space)
+        xyz_tgt_wp = adapt_xyz_bradford(
+            xyz_tgt, WHITE_POINT_XYZ100[native_illum], WHITE_POINT_XYZ100[wp_name]
+        )
+
+        # 初值：解析逆矩阵 + 逆 gamma
+        mat = model["matrix"]
+        flare = model["flare"]
+        gammas = model["gammas"]
+        inv_mat = np.linalg.pinv(mat)
+        lin_init = np.clip((xyz_tgt_wp - flare[None, :]) @ inv_mat.T, 0.0, 1.0)
+        x = np.power(lin_init, 1.0 / np.maximum(gammas[None, :], 0.4))
+        x = np.clip(x, 0.0, 1.0)
+
+        # 若启用 3D GPR 残差，执行 6 轮向量化阻尼高斯-牛顿精修
+        fwd = model["predict"]
+        if model["gpr"].get("enabled"):
+            cur = fwd(x)
+            res = cur - xyz_tgt_wp
+            err2 = np.sum(res * res, axis=1)
+            eps = 2e-3
+            m = len(x)
+            eye3 = np.eye(3, dtype=np.float64)
+            lam = np.full(m, 1.0, dtype=np.float64)
+            for _ in range(6):
+                pert = np.repeat(x, 3, axis=0)
+                deltas = np.empty((m, 3), dtype=np.float64)
+                for ch in range(3):
+                    step = np.where(x[:, ch] + eps <= 1.0, eps, -eps)
+                    deltas[:, ch] = step
+                    pert[ch::3, ch] = np.clip(x[:, ch] + step, 0.0, 1.0)
+                pl = fwd(pert).reshape(m, 3, 3)
+                jac = np.transpose(pl - cur[:, None, :], (0, 2, 1)) / deltas[:, None, :]
+                jt = np.transpose(jac, (0, 2, 1))
+                lhs = jt @ jac + lam[:, None, None] * eye3[None, :, :]
+                rhs = -np.einsum("mij,mj->mi", jt, res)
+                try:
+                    du = np.linalg.solve(lhs, rhs[..., None])[..., 0]
+                except np.linalg.LinAlgError:
+                    break
+                cand = np.clip(x + np.clip(du, -0.15, 0.15), 0.0, 1.0)
+                cl = fwd(cand)
+                ce2 = np.sum((cl - xyz_tgt_wp) ** 2, axis=1)
+                imp = ce2 < err2
+                x = np.where(imp[:, None], cand, x)
+                cur = np.where(imp[:, None], cl, cur)
+                res = cur - xyz_tgt_wp
+                err2 = np.where(imp, ce2, err2)
+                lam = np.where(imp, np.maximum(lam * 0.5, 0.05), np.minimum(lam * 3.0, 200.0))
+
+        xyz_post = fwd(x)
+        d50_w = WHITE_POINT_XYZ100["D50"]
+        lab_tgt = xyz100_to_lab_d50(adapt_xyz_bradford(xyz_tgt_wp, WHITE_POINT_XYZ100[wp_name], d50_w))
+        lab_post = xyz100_to_lab_d50(adapt_xyz_bradford(xyz_post, WHITE_POINT_XYZ100[wp_name], d50_w))
+        lab_pre = xyz100_to_lab_d50(adapt_xyz_bradford(fwd(grid_rgb), WHITE_POINT_XYZ100[wp_name], d50_w))
+        de_pre = delta_e_batch(lab_pre, lab_tgt, "cie2000")
+        de_post = delta_e_batch(lab_post, lab_tgt, "cie2000")
+
+        lut = x.reshape(grid_size, grid_size, grid_size, 3)
+        cube_text = format_cube_lut(
+            lut,
+            title=f"Display Cal {doc.get('name', display_id)} -> {target_space.upper()} ({wp_name})",
+            comments=[
+                f"Display: {doc.get('name', display_id)} | Target: {target_space.upper()} / {wp_name}",
+                f"Fitted on {len(rgb)} RGB+XYZ patches | GPR residual: {model['gpr'].get('enabled')}",
+                f"Grid mean dE00: {float(np.mean(de_pre)):.2f} -> {float(np.mean(de_post)):.2f}",
+            ],
+        )
+        return {
+            "display_id": display_id,
+            "display_name": doc.get("name", ""),
+            "filename": f"display-cal-{display_id}-{target_space.lower()}-{grid_size}.cube",
+            "cube_text": cube_text,
+            "stats": {
+                "grid_size": grid_size,
+                "target_space": target_space.lower(),
+                "target_white_point": wp_name,
+                "n_patches": int(len(rgb)),
+                "pre_cal_mean_de00": round(float(np.mean(de_pre)), 3),
+                "post_cal_mean_de00": round(float(np.mean(de_post)), 3),
+                "post_cal_p95_de00": round(float(np.percentile(de_post, 95)), 3),
+                "gpr_residual_enabled": bool(model["gpr"].get("enabled")),
+            },
+        }
+
+
+def _fit_display_forward_model(rgb: np.ndarray, xyz100: np.ndarray) -> dict[str, Any]:
+    """物理显示器 Matrix-Gamma-Flare + 3D Matérn-3/2 GPR 残差前向模型。"""
+    # 粗网格坐标搜索每通道最佳 gamma（1.6–2.8），给定 gamma 后 3×3 矩阵与黑位 flare 具闭式线性最小二乘解
+    gammas = np.array([2.2, 2.2, 2.2], dtype=np.float64)
+    n = len(rgb)
+
+    def _solve_mat(g_vec: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+        lin = np.power(np.clip(rgb, 0.0, 1.0), g_vec[None, :])
+        X = np.hstack([lin, np.ones((n, 1), dtype=np.float64)])  # (n, 4)
+        coef, *_ = np.linalg.lstsq(X, xyz100, rcond=None)  # (4, 3)
+        mat = coef[:3].T  # (3, 3)
+        flare = np.maximum(coef[3], 0.0)
+        pred = lin @ mat.T + flare[None, :]
+        mse = float(np.mean((pred - xyz100) ** 2))
+        return mat, flare, mse
+
+    mat, flare, best_mse = _solve_mat(gammas)
+    for _round in range(2):
+        for ch in range(3):
+            best_g = gammas[ch]
+            for g_cand in np.linspace(1.6, 2.8, 25):
+                g_try = gammas.copy()
+                g_try[ch] = float(g_cand)
+                m_try, f_try, mse_try = _solve_mat(g_try)
+                if mse_try < best_mse:
+                    best_mse = mse_try
+                    best_g = float(g_cand)
+                    mat, flare = m_try, f_try
+            gammas[ch] = best_g
+
+    base_pred = np.power(np.clip(rgb, 0.0, 1.0), gammas[None, :]) @ mat.T + flare[None, :]
+    residuals = xyz100 - base_pred
+    gpr = _fit_gpr_residual(rgb, residuals)
+
+    x_train = np.asarray(gpr["x_train"], dtype=np.float64) if gpr.get("enabled") else None
+    alpha = np.asarray(gpr["alpha"], dtype=np.float64) if gpr.get("enabled") else None
+    ell = float(gpr.get("length_scale", 0.5))
+
+    def predict(r_in: np.ndarray) -> np.ndarray:
+        arr = np.clip(np.asarray(r_in, dtype=np.float64).reshape(-1, 3), 0.0, 1.0)
+        out = np.power(arr, gammas[None, :]) @ mat.T + flare[None, :]
+        if x_train is not None and alpha is not None:
+            k_star = _matern32(_pairwise_dist(arr, x_train), ell)
+            out = out + k_star @ alpha
+        return np.maximum(out, 0.0)
+
+    return {
+        "gammas": gammas,
+        "matrix": mat,
+        "flare": flare,
+        "gpr": gpr,
+        "predict": predict,
+    }
+
+
+def forecast_display_drift(display: dict[str, Any]) -> dict[str, Any]:
+    """基于显示器校准历史时间序列预测亮度衰减速率与建议复校日期。"""
+    history = list(display.get("history") or [])
+    pts: list[tuple[date, float, float | None]] = []
+    for rec in history:
+        d = _parse_date(rec.get("calibrated_at", ""))
+        lum = rec.get("luminance_cd_m2")
+        if d is not None and lum is not None and math.isfinite(float(lum)):
+            cr = rec.get("contrast_ratio")
+            pts.append((d, float(lum), float(cr) if cr is not None and math.isfinite(float(cr)) else None))
+    pts.sort(key=lambda item: item[0])
+
+    if len(pts) < 2:
+        return {
+            "available": False,
+            "samples": len(pts),
+            "message": "至少需要 2 次带实测亮度的校准记录才可做时间序列漂移预测",
+        }
+
+    t0 = pts[0][0]
+    days = np.asarray([(p[0] - t0).days for p in pts], dtype=np.float64)
+    lums = np.asarray([p[1] for p in pts], dtype=np.float64)
+    if float(np.ptp(days)) < 1.0:
+        return {
+            "available": False,
+            "samples": len(pts),
+            "message": "历史校准日期跨度不足 1 天，暂无法拟合漂移速率",
+        }
+
+    slope_per_day, intercept = np.polyfit(days, lums, 1)
+    slope_30d = float(slope_per_day * 30.0)
+    target_lum = float((display.get("targets") or {}).get("luminance_cd_m2") or lums[0])
+    latest_date, latest_lum, _ = pts[-1]
+    lower_bound = target_lum * 0.90  # ±10% 亮度漂移警戒线
+    upper_bound = target_lum * 1.10
+
+    days_to_limit: int | None = None
+    recommended_recal: str | None = None
+    if slope_per_day < -1e-4 and latest_lum > lower_bound:
+        days_to_limit = max(1, int(round((lower_bound - latest_lum) / slope_per_day)))
+        recommended_recal = (latest_date + timedelta(days=min(days_to_limit, 730))).isoformat()
+    elif slope_per_day > 1e-4 and latest_lum < upper_bound:
+        days_to_limit = max(1, int(round((upper_bound - latest_lum) / slope_per_day)))
+        recommended_recal = (latest_date + timedelta(days=min(days_to_limit, 730))).isoformat()
+
+    trend = "decaying" if slope_30d < -0.3 else ("rising" if slope_30d > 0.3 else "stable")
+    return {
+        "available": True,
+        "samples": len(pts),
+        "span_days": int(days[-1]),
+        "target_luminance_cd_m2": round(target_lum, 1),
+        "latest_luminance_cd_m2": round(latest_lum, 1),
+        "luminance_drift_per_30d": round(slope_30d, 2),
+        "trend": trend,
+        "days_until_10pct_drift": days_to_limit,
+        "recommended_recalibrate_by": recommended_recal,
+    }

@@ -36,7 +36,15 @@ from ..services.devicelink import (
     softproof_and_convert_image,
 )
 from ..services.displays import DisplayStore
+from ..services.flywheel import (
+    SUPPORTED_RESIDUAL_MODES,
+    FlywheelStore,
+    extract_patches_from_cgats,
+    extract_patches_from_session,
+    recommend_active_patches,
+)
 from ..services.lifecycle import archived_detail, is_archived
+from ..services.measurements import MeasurementStore
 from ..services.processes import ProcessStore
 from ..services.separation import GCR_LABELS, SUPPORTED_GCR_STRATEGIES
 from ._http import content_disposition, read_icc_or_409
@@ -45,6 +53,8 @@ router = APIRouter(prefix="/api/engine", tags=["color-engine"])
 
 _processes = ProcessStore()
 _displays = DisplayStore()
+_flywheels = FlywheelStore()
+_measurements = MeasurementStore()
 
 
 def _ensure_active(proc: dict) -> None:
@@ -84,6 +94,7 @@ class GmaCompareRequest(BaseModel):
     probe_space: str = Field("dci-p3", description="省略 labs 时生成默认评测色组的源 RGB 空间")
     dst_vc: Any = Field("print_booth_d50", description="目标印刷观察条件")
     intent: str = Field("relative", description="ICC 色域意图：relative / absolute")
+    use_flywheel: bool = Field(True, description="是否启用该工艺已激活的 M3 生产校准飞轮")
 
 
 class CubeExportRequest(BaseModel):
@@ -100,6 +111,7 @@ class CubeExportRequest(BaseModel):
     mode: str = Field("softproof_rgb", description="softproof_rgb（含印刷机往返）或 gma_pcs_rgb（纯 GMA）")
     tac_limit: Optional[float] = Field(None, ge=0.0, le=400.0, description="可选 CMYK 总墨量上限 %")
     hdr_max_nits: float = Field(1000.0, gt=100.0, le=10000.0, description="pq-rec2020 源峰值亮度")
+    use_flywheel: bool = Field(True, description="是否启用激活的 M3 生产校准飞轮")
     download: bool = Field(False, description="True 直接返回 .cube 附件流，False 返回 JSON（含 stats 与 cube_text）")
 
 
@@ -116,6 +128,29 @@ class EngineSoftproofRequest(BaseModel):
     tac_limit: Optional[float] = Field(None, ge=0.0, le=400.0)
     oog_threshold_ucs: float = Field(3.0, gt=0.0, le=50.0)
     hdr_max_nits: float = Field(1000.0, gt=100.0, le=10000.0)
+    use_flywheel: bool = Field(True, description="是否启用激活的 M3 生产校准飞轮")
+
+
+class FlywheelPatchInput(BaseModel):
+    device: list[float] = Field(..., description="设备通道值（0–1 或 0–100%）")
+    lab: tuple[float, float, float] = Field(..., description="实测 D50 CIELAB [L, a, b]")
+    label: str = ""
+
+
+class FlywheelFitRequest(BaseModel):
+    process_id: str
+    session_id: str = Field("", description="可选：直接消费可信测量会话中的 verified 色块")
+    cgats_text: str = Field("", description="可选：直接传入原始 CGATS.17 文本")
+    patches: Optional[list[FlywheelPatchInput]] = Field(None, description="可选：直接传入色块数组")
+    residual_mode: str = Field("gpr", description="第 3 层残差模型：gpr / tps / none")
+    merge_existing: bool = Field(True, description="True 增量合并历史实测（v1→v2→v3）；False 全新重建")
+    device_scale: str = Field("auto", description="设备值标度：auto / percent / unit / 255")
+
+
+class ActivePatchesRequest(BaseModel):
+    n_patches: int = Field(12, ge=1, le=64)
+    tac_limit: float = Field(300.0, ge=100.0, le=400.0)
+    min_spacing: float = Field(0.08, ge=0.01, le=0.5)
 
 
 # ---------------------------------------------------------------------------
@@ -136,6 +171,7 @@ def list_engine_capabilities():
         "input_spaces": list(SUPPORTED_INPUT_SPACES),
         "cube_sizes": list(SUPPORTED_CUBE_SIZES),
         "cube_modes": list(SUPPORTED_CUBE_MODES),
+        "residual_modes": list(SUPPORTED_RESIDUAL_MODES),
     }
 
 
@@ -203,12 +239,18 @@ def compare_gmas(req: GmaCompareRequest):
     if not proc:
         raise HTTPException(404, "工艺不存在")
     icc_bytes = read_icc_or_409(_processes, req.process_id)
+    fw_model = (
+        _flywheels.load_model(req.process_id, icc_bytes, proc["icc_meta"]["device_space"], proc["icc_sha256"])
+        if req.use_flywheel
+        else None
+    )
     try:
         gbd = get_cached_process_gbd(
             icc_bytes,
             proc["icc_meta"]["device_space"],
             vc=req.dst_vc,
             intent=req.intent,
+            flywheel_model=fw_model,
         )
         if req.labs:
             labs = np.asarray(req.labs, dtype=np.float64)
@@ -255,6 +297,11 @@ def generate_cube_lut(req: CubeExportRequest):
         src_icc = read_icc_or_409(_processes, req.src_process_id)
 
     proof_vc = req.proof_vc if req.proof_vc is not None else _resolve_proof_vc(req.display_id, req.src_vc)
+    fw_model = (
+        _flywheels.load_model(req.process_id, dst_icc, proc["icc_meta"]["device_space"], proc["icc_sha256"])
+        if req.use_flywheel
+        else None
+    )
 
     try:
         out = export_cube_lut(
@@ -272,6 +319,7 @@ def generate_cube_lut(req: CubeExportRequest):
             mode=req.mode,
             tac_limit=req.tac_limit,
             hdr_max_nits=req.hdr_max_nits,
+            flywheel_model=fw_model,
         )
     except (ValueError, TypeError) as e:
         raise HTTPException(422, str(e)) from e
@@ -310,6 +358,11 @@ def run_cross_media_softproof(req: EngineSoftproofRequest):
     image_bytes = _decode_b64_image(req.image_b64)
     icc_bytes = read_icc_or_409(_processes, req.process_id)
     proof_vc = _resolve_proof_vc(req.display_id, req.src_vc)
+    fw_model = (
+        _flywheels.load_model(req.process_id, icc_bytes, proc["icc_meta"]["device_space"], proc["icc_sha256"])
+        if req.use_flywheel
+        else None
+    )
 
     try:
         res = softproof_and_convert_image(
@@ -326,8 +379,183 @@ def run_cross_media_softproof(req: EngineSoftproofRequest):
             tac_limit=req.tac_limit,
             oog_threshold_ucs=req.oog_threshold_ucs,
             hdr_max_nits=req.hdr_max_nits,
+            flywheel_model=fw_model,
         )
         res["softproof"] = _displays.softproof_status(req.display_id)
     except (ValueError, TypeError) as e:
         raise HTTPException(422, str(e)) from e
     return res
+
+
+# ---------------------------------------------------------------------------
+# M3 生产数据驱动小样本闭环飞轮路由（SCCA + 1D + 4D GPR/TPS + 主动采样）
+# ---------------------------------------------------------------------------
+
+
+def _flywheel_summary(doc: dict[str, Any]) -> dict[str, Any]:
+    """裁剪大矩阵权重，返回前端/调用方可消费的结构化飞轮摘要。"""
+    scca = doc.get("scca") or {}
+    curves = doc.get("curves_1d") or {}
+    res = doc.get("residual") or {}
+    return {
+        "process_id": doc.get("process_id", ""),
+        "icc_sha256": doc.get("icc_sha256", ""),
+        "device_space": doc.get("device_space", ""),
+        "version": int(doc.get("version", 1)),
+        "fingerprint": doc.get("fingerprint", ""),
+        "n_unique": int(doc.get("n_unique", 0)),
+        "fitted_at": doc.get("fitted_at", ""),
+        "metrics": doc.get("metrics") or {},
+        "scca": {
+            "enabled": bool(scca.get("enabled")),
+            "ref_white_lab": scca.get("ref_white_lab"),
+            "meas_white_lab": scca.get("meas_white_lab"),
+            "white_shift_de00": scca.get("white_shift_de00"),
+            "black_source": scca.get("black_source"),
+        },
+        "curves_1d": {
+            "enabled": bool(curves.get("enabled")),
+            "channels": [
+                {
+                    "channel": c.get("channel"),
+                    "enabled": bool(c.get("enabled")),
+                    "n_ramp": c.get("n_ramp", 0),
+                    "max_shift_pct": c.get("max_shift_pct"),
+                    "curve_21": c.get("curve_21"),
+                }
+                for c in (curves.get("channels") or [])
+            ],
+        },
+        "residual": {
+            "enabled": bool(res.get("enabled")),
+            "mode": res.get("mode", doc.get("residual_mode", "gpr")),
+            "loocv_rmse": res.get("loocv_rmse"),
+            "zero_rmse": res.get("zero_rmse"),
+            "length_scale": res.get("length_scale"),
+            "noise_ratio": res.get("noise_ratio"),
+            "reason": res.get("reason"),
+        },
+        "history": doc.get("history") or [],
+    }
+
+
+@router.get("/flywheel/{process_id}")
+def get_flywheel_status(process_id: str):
+    """查询工艺当前的 M3 生产校准飞轮状态、激活层级与迭代收敛历史。"""
+    proc = _processes.get(process_id)
+    if not proc:
+        raise HTTPException(404, "工艺不存在")
+    doc = _flywheels.get_active(process_id, proc["icc_sha256"])
+    if doc is None:
+        return {
+            "process_id": process_id,
+            "process_name": proc["name"],
+            "active": False,
+            "version": 0,
+            "message": "该工艺尚未建立生产飞轮校准模型（导入 28–54 色块即可启用）",
+        }
+    return {
+        "process_name": proc["name"],
+        "active": True,
+        **_flywheel_summary(doc),
+    }
+
+
+@router.post("/flywheel/fit")
+def fit_process_flywheel(req: FlywheelFitRequest):
+    """用可信测量会话 / CGATS.17 / 色块列表拟合或增量更新三层生产校准飞轮。"""
+    proc = _processes.get(req.process_id)
+    if not proc:
+        raise HTTPException(404, "工艺不存在")
+    _ensure_active(proc)
+    icc_bytes = read_icc_or_409(_processes, req.process_id)
+    space = proc["icc_meta"]["device_space"]
+
+    try:
+        if req.session_id:
+            session = _measurements.get_session(req.session_id)
+            if session is None:
+                raise HTTPException(404, "测量会话不存在")
+            devs, labs = extract_patches_from_session(session, space, verified_only=True)
+            source = f"session:{req.session_id}"
+            scale = "auto"
+        elif req.cgats_text.strip():
+            devs, labs = extract_patches_from_cgats(req.cgats_text.encode("utf-8"), space)
+            source = "cgats"
+            scale = "auto"
+        elif req.patches:
+            devs = np.asarray([p.device for p in req.patches], dtype=np.float64)
+            labs = np.asarray([p.lab for p in req.patches], dtype=np.float64)
+            source = "patches"
+            scale = req.device_scale
+        else:
+            raise ValueError("必须提供 session_id / cgats_text / patches 之一")
+
+        saved, _model = _flywheels.fit_and_save(
+            proc,
+            icc_bytes,
+            devs,
+            labs,
+            residual_mode=req.residual_mode,  # type: ignore[arg-type]
+            merge_existing=req.merge_existing,
+            device_scale=scale,
+            source=source,
+        )
+    except HTTPException:
+        raise
+    except (ValueError, TypeError) as e:
+        raise HTTPException(422, str(e)) from e
+
+    return {
+        "process_name": proc["name"],
+        "active": True,
+        **_flywheel_summary(saved),
+    }
+
+
+@router.post("/flywheel/{process_id}/active-patches")
+def get_active_sampling_patches(process_id: str, req: ActivePatchesRequest):
+    """基于 GPR 后验不确定度与 Kriging Believer 序贯推荐下一轮待测增补色块。"""
+    proc = _processes.get(process_id)
+    if not proc:
+        raise HTTPException(404, "工艺不存在")
+    icc_bytes = read_icc_or_409(_processes, process_id)
+    space = proc["icc_meta"]["device_space"]
+    model = _flywheels.load_model(process_id, icc_bytes, space, proc["icc_sha256"])
+    if model is None:
+        # 尚未建飞轮时构造空先验模型，仍可推荐首轮覆盖色块
+        from ..services.flywheel import CalibrationModel
+        from ..services.processes import SPACE_CHANNELS
+        from ..services.recipe import _build_forward
+
+        ch = SPACE_CHANNELS.get(space, 3)
+        model = CalibrationModel(_build_forward(icc_bytes, ch), ch, {"x_observed": []})
+
+    rec = recommend_active_patches(
+        model,
+        n_patches=req.n_patches,
+        tac_limit=req.tac_limit,
+        min_spacing=req.min_spacing,
+    )
+    return {
+        "process_id": process_id,
+        "process_name": proc["name"],
+        "flywheel_version": model.version if model.doc.get("version") else 0,
+        **rec,
+    }
+
+
+@router.delete("/flywheel/{process_id}")
+def reset_process_flywheel(process_id: str):
+    """重置并清除该工艺的 M3 生产飞轮校准模型，回退至纯 ICC 基线。"""
+    proc = _processes.get(process_id)
+    if not proc:
+        raise HTTPException(404, "工艺不存在")
+    _ensure_active(proc)
+    deleted = _flywheels.reset(process_id)
+    try:
+        from ..services.devicelink import evict_devicelink_cache
+        evict_devicelink_cache(proc["icc_sha256"])
+    except Exception:  # noqa: BLE001
+        pass
+    return {"process_id": process_id, "reset": deleted}

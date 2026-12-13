@@ -190,3 +190,212 @@ class EvaluationStore:
 
     def delete_evaluation(self, eid: str) -> bool:
         return self._store.delete(eid)
+
+
+# ---------------------------------------------------------------------------
+# M3 · 2AFC 主观盲评两两对比与 Bradley–Terry 偏好学习（场景自适应 GMA 推荐）
+# ---------------------------------------------------------------------------
+
+SCENE_TYPES: tuple[str, ...] = ("general", "portrait", "packaging", "landscape", "graphic")
+SCENE_LABELS: dict[str, str] = {
+    "general": "通用综合",
+    "portrait": "人像与肤色",
+    "packaging": "包装与专色品牌",
+    "landscape": "风光与高饱和自然色",
+    "graphic": "矢量图表与商业海报",
+}
+
+
+def fit_bradley_terry(
+    trials: list[dict],
+    *,
+    candidates: tuple[str, ...] = ("hpmin_de", "cusp", "sgck", "cam16_ucs"),
+    prior: float = 0.25,
+    max_iters: int = 200,
+    tol: float = 1e-8,
+) -> dict:
+    """用正则化 MM 迭代法（Hunter 2004）拟合 2AFC 两两对比数据的 Bradley–Terry 偏好模型。
+
+    模型：``P(i ≻ j) = π_i / (π_i + π_j) = σ(s_i - s_j)``，其中 ``s_i = ln(π_i)`` 居中归一化。
+    引入弱对称伪计数先验 ``prior=0.25`` 保证稀疏小样本下解唯一有限，同时由 Fisher 信息矩阵
+    近似计算各算法偏好得分的 95% 置信区间与胜率矩阵。
+    """
+    import numpy as np
+
+    # 汇总实际参与的候选方法（保持 candidates 顺序）
+    seen = list(candidates)
+    for t in trials:
+        for key in ("method_a", "method_b"):
+            m = str(t.get(key) or "").strip()
+            if m and m not in seen:
+                seen.append(m)
+    k = len(seen)
+    idx = {m: i for i, m in enumerate(seen)}
+
+    wins = np.zeros((k, k), dtype=np.float64)
+    total_trials = 0
+    for t in trials:
+        ma = str(t.get("method_a") or "").strip()
+        mb = str(t.get("method_b") or "").strip()
+        w = str(t.get("winner") or "").strip().lower()
+        if ma not in idx or mb not in idx or ma == mb:
+            continue
+        ia, ib = idx[ma], idx[mb]
+        if w == "a":
+            wins[ia, ib] += 1.0
+            total_trials += 1
+        elif w == "b":
+            wins[ib, ia] += 1.0
+            total_trials += 1
+        elif w == "tie":
+            wins[ia, ib] += 0.5
+            wins[ib, ia] += 0.5
+            total_trials += 1
+
+    # 正则化胜负矩阵（每对加 prior 伪胜场防零除与无界得分）
+    w_reg = wins.copy()
+    if prior > 0.0:
+        for i in range(k):
+            for j in range(k):
+                if i != j:
+                    w_reg[i, j] += prior
+
+    n_mat = w_reg + w_reg.T
+    w_tot = np.sum(w_reg, axis=1)
+    pi = np.ones(k, dtype=np.float64) / k
+
+    for _ in range(max_iters):
+        denom = np.zeros(k, dtype=np.float64)
+        for i in range(k):
+            for j in range(k):
+                if i != j and n_mat[i, j] > 0:
+                    denom[i] += n_mat[i, j] / (pi[i] + pi[j])
+        pi_new = w_tot / np.maximum(denom, 1e-12)
+        pi_new = pi_new / np.sum(pi_new)
+        if float(np.max(np.abs(pi_new - pi))) < tol:
+            pi = pi_new
+            break
+        pi = pi_new
+
+    scores = np.log(np.maximum(pi, 1e-12))
+    scores = scores - float(np.mean(scores))
+
+    # 对角 Fisher 信息估计近似标准误 SE(s_i)
+    fisher_diag = np.zeros(k, dtype=np.float64)
+    n_raw = wins + wins.T
+    for i in range(k):
+        for j in range(k):
+            if i != j:
+                p_ij = pi[i] / (pi[i] + pi[j])
+                fisher_diag[i] += n_mat[i, j] * p_ij * (1.0 - p_ij)
+    se = 1.0 / np.sqrt(np.maximum(fisher_diag, 1e-6))
+
+    ranking: list[dict] = []
+    for i, m in enumerate(seen):
+        played = float(np.sum(n_raw[i]))
+        won = float(np.sum(wins[i]))
+        ranking.append({
+            "method": m,
+            "strength": round(float(pi[i]), 4),
+            "bt_score": round(float(scores[i]), 3),
+            "ci95": [round(float(scores[i] - 1.96 * se[i]), 3), round(float(scores[i] + 1.96 * se[i]), 3)],
+            "wins": round(won, 1),
+            "trials": int(round(played)),
+            "win_rate": round(won / played, 4) if played > 0 else None,
+        })
+    ranking.sort(key=lambda r: (-r["strength"], r["method"]))
+
+    # 两两预测胜率矩阵 P(row ≻ col)
+    pairwise_prob = {
+        seen[i]: {
+            seen[j]: (round(float(pi[i] / (pi[i] + pi[j])), 4) if i != j else 0.5)
+            for j in range(k)
+        }
+        for i in range(k)
+    }
+
+    recommended = ranking[0]["method"] if total_trials > 0 else "cam16_ucs"
+    confidence = (
+        round(float(ranking[0]["strength"] / (ranking[0]["strength"] + ranking[1]["strength"])), 4)
+        if len(ranking) >= 2 and total_trials > 0
+        else 0.5
+    )
+    return {
+        "total_trials": total_trials,
+        "recommended_gma": recommended,
+        "top_vs_second_prob": confidence,
+        "ranking": ranking,
+        "pairwise_prob": pairwise_prob,
+    }
+
+
+class PairwisePreferenceStore:
+    """2AFC 主观盲评两两对比存储（data/gma_preferences.json）。"""
+
+    def __init__(self, path=None) -> None:
+        self._store = JsonStore(path or DATA_DIR / "gma_preferences.json")
+
+    def add_trial(
+        self,
+        method_a: str,
+        method_b: str,
+        winner: str,
+        *,
+        scene_type: str = "general",
+        observer: str = "",
+        process_id: str = "",
+        notes: str = "",
+    ) -> dict:
+        ma = str(method_a or "").strip().lower()
+        mb = str(method_b or "").strip().lower()
+        w = str(winner or "").strip().lower()
+        sc = str(scene_type or "general").strip().lower()
+        if not ma or not mb or ma == mb:
+            raise ValueError("method_a 与 method_b 必须为两个不同的 GMA 算法标识")
+        if w not in ("a", "b", "tie"):
+            raise ValueError("winner 必须为 a / b / tie")
+        if sc not in SCENE_TYPES:
+            raise ValueError(f"scene_type 仅支持 {' / '.join(SCENE_TYPES)}")
+        tid = _new_id("pref")
+        doc = {
+            "id": tid,
+            "method_a": ma,
+            "method_b": mb,
+            "winner": w,
+            "scene_type": sc,
+            "observer": str(observer or "").strip(),
+            "process_id": str(process_id or "").strip(),
+            "notes": str(notes or "").strip(),
+            "created_at": _now(),
+        }
+        self._store.put(tid, doc)
+        return doc
+
+    def list_trials(self, *, scene_type: str = "", process_id: str = "") -> list[dict]:
+        docs = list(self._store.all().values())
+        if scene_type:
+            docs = [d for d in docs if d.get("scene_type") == scene_type.strip().lower()]
+        if process_id:
+            docs = [d for d in docs if d.get("process_id") == process_id]
+        docs.sort(key=lambda d: d.get("created_at", ""), reverse=True)
+        return docs
+
+    def ranking(self, *, scene_type: str = "", process_id: str = "") -> dict:
+        trials = self.list_trials(scene_type=scene_type, process_id=process_id)
+        fitted = fit_bradley_terry(trials)
+        return {
+            "scene_type": scene_type or "all",
+            "scene_label": SCENE_LABELS.get(scene_type, "全部场景"),
+            "process_id": process_id or None,
+            **fitted,
+        }
+
+    def delete_trial(self, trial_id: str) -> bool:
+        return self._store.delete(trial_id)
+
+    def clear(self, *, process_id: str = "") -> int:
+        if not process_id:
+            keys = list(self._store.all().keys())
+        else:
+            keys = [k for k, v in self._store.all().items() if v.get("process_id") == process_id]
+        return self._store.delete_many(keys)

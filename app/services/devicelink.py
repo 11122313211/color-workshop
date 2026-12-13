@@ -115,16 +115,24 @@ def get_cached_process_gbd(
     *,
     vc: str | dict[str, Any] | ViewingCondition = "print_booth_d50",
     intent: str = "relative",
+    flywheel_model=None,
 ) -> GamutBoundary:
-    """获取或构建并缓存目标工艺在指定观察条件下的 CAM16-UCS 非凸 SMGBD。"""
+    """获取或构建并缓存目标工艺（或激活的 M3 飞轮校准实机）在指定观察条件下的 CAM16-UCS 非凸 SMGBD。"""
     cond = resolve_viewing_condition(vc)
-    key = f"{_sha16(icc_bytes)}:{device_space}:{intent}:{_vc_fingerprint(cond)}"
+    fw_tag = f":fw:{flywheel_model.fingerprint}" if flywheel_model is not None else ""
+    key = f"{_sha16(icc_bytes)}:{device_space}:{intent}:{_vc_fingerprint(cond)}{fw_tag}"
     with _CACHE_LOCK:
         hit = _GBD_CACHE.get(key)
         if hit is not None:
             _GBD_CACHE.move_to_end(key)
             return hit
-    gbd = build_process_gamut_boundary(icc_bytes, device_space, vc=cond, intent=intent)
+    gbd = build_process_gamut_boundary(
+        icc_bytes,
+        device_space,
+        vc=cond,
+        intent=intent,
+        forward_override=(flywheel_model.predict if flywheel_model is not None else None),
+    )
     with _CACHE_LOCK:
         _GBD_CACHE[key] = gbd
         _GBD_CACHE.move_to_end(key)
@@ -191,6 +199,7 @@ def map_input_rgb_to_target(
     skin_guard: bool = True,
     hdr_max_nits: float = 1000.0,
     hdr_diffuse_white_nits: float = 203.0,
+    flywheel_model=None,
 ) -> dict[str, np.ndarray]:
     """核心跨媒介流水线：输入 RGB → 源 CAM16-UCS → GMA 映射 → 目标 PCS D50 Lab。
 
@@ -199,7 +208,13 @@ def map_input_rgb_to_target(
     """
     vc_s = resolve_viewing_condition(src_vc)
     vc_d = resolve_viewing_condition(dst_vc)
-    dst_gbd = get_cached_process_gbd(dst_icc_bytes, dst_device_space, vc=vc_d, intent=intent)
+    dst_gbd = get_cached_process_gbd(
+        dst_icc_bytes,
+        dst_device_space,
+        vc=vc_d,
+        intent=intent,
+        flywheel_model=flywheel_model,
+    )
 
     xyz_src = _input_rgb_to_src_xyz100(
         rgb,
@@ -246,16 +261,18 @@ def _separate_labs_fast(
     *,
     intent: str = "relative",
     tac_limit: float | None = None,
+    flywheel_model=None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """将批量 PCS D50 Lab ``(N, 3)`` 高速分色为目标设备值 ``(N, C)`` 并返回真实前向验证 Lab。
 
-    优先使用 M1 float64 ``IccEvaluator.lab_to_device``（B2A 表或解析 Matrix-TRC 逆）；
-    若 CMYK 指定了 ``tac_limit`` 且部分格点超出总墨量，则对越界节点执行单纯形投影 +
-    短步向量化 LM 局部回修，确保 100% 满足总墨量上限且维持色度平滑。
+    优先使用 M1 float64 ``IccEvaluator.lab_to_device``（B2A 表或解析 Matrix-TRC 逆）作为初值；
+    - 当激活 M3 ``flywheel_model`` 时，在全部格点上对真实漂移前向模型 ``f_real(x)`` 执行
+      批量向量化阻尼高斯-牛顿回修（5 轮），使 3D LUT 直接补偿纸白/TVI/叠印漂移；
+    - 若 CMYK 指定了 ``tac_limit``，同步施加精确单纯形投影约束，确保 100% 满足总墨量上限。
     """
     channels = SPACE_CHANNELS.get(dst_device_space, 3)
     ev = get_evaluator(dst_icc_bytes)
-    forward = _build_forward(dst_icc_bytes, channels, intent=intent)
+    forward = flywheel_model.predict if flywheel_model is not None else _build_forward(dst_icc_bytes, channels, intent=intent)
 
     if ev.supports_inverse and ev.channels == channels:
         dev = ev.lab_to_device(labs_d50, intent=intent, interpolation="simplex")
@@ -278,49 +295,64 @@ def _separate_labs_fast(
         dev = np.asarray(out_img, dtype=np.float64).reshape(n, channels) / 255.0
 
     dev = np.clip(dev, 0.0, 1.0)
+    tac_unit = (
+        float(np.clip(tac_limit, 0.0, 400.0)) / 100.0
+        if (channels == 4 and tac_limit is not None and float(tac_limit) < 399.5)
+        else None
+    )
 
-    # 若 CMYK 指定了 TAC 上限，仅对超过上限的节点执行精确 TAC 投影与 4 轮向量化 LM 微调
-    if channels == 4 and tac_limit is not None and float(tac_limit) < 399.5:
-        tac_unit = float(np.clip(tac_limit, 0.0, 400.0)) / 100.0
-        over = np.sum(dev, axis=1) > tac_unit + 1e-6
-        if np.any(over):
-            idx = np.where(over)[0]
-            x = _project_box_tac(dev[idx], tac_unit, fix_k=False)
-            tgt = labs_d50[idx]
-            cur_lab = forward(x)
-            res = cur_lab - tgt
-            err2 = np.sum(res * res, axis=1)
-            eps = 2e-3
-            m = len(idx)
-            eye3 = np.eye(3, dtype=np.float64)
-            # 保留 K 不变或小幅允许上调以换取色度补偿，固定在 TAC 单纯形内微调 C/M/Y
-            for _ in range(4):
-                pert = np.repeat(x, 3, axis=0)
-                deltas = np.empty((m, 3), dtype=np.float64)
-                for ch in range(3):
-                    step = np.where(x[:, ch] + eps <= 1.0, eps, -eps)
-                    deltas[:, ch] = step
-                    pert[ch::3, ch] = np.clip(x[:, ch] + step, 0.0, 1.0)
-                pl = forward(pert).reshape(m, 3, 3)
-                jac = np.transpose(pl - cur_lab[:, None, :], (0, 2, 1)) / deltas[:, None, :]
-                jt = np.transpose(jac, (0, 2, 1))
-                lhs = jt @ jac + 2.0 * eye3[None, :, :]
-                rhs = -np.einsum("mij,mj->mi", jt, res)
-                try:
-                    du = np.linalg.solve(lhs, rhs[..., None])[..., 0]
-                except np.linalg.LinAlgError:
-                    break
-                cand = x.copy()
-                cand[:, :3] = np.clip(x[:, :3] + np.clip(du, -0.15, 0.15), 0.0, 1.0)
+    if flywheel_model is not None and channels in (3, 4):
+        idx = np.arange(len(dev), dtype=np.int64)
+        n_iters = 5
+    elif tac_unit is not None:
+        idx = np.where(np.sum(dev, axis=1) > tac_unit + 1e-6)[0]
+        n_iters = 4
+    else:
+        idx = np.zeros(0, dtype=np.int64)
+        n_iters = 0
+
+    if len(idx) > 0:
+        x = dev[idx].copy()
+        if tac_unit is not None:
+            x = _project_box_tac(x, tac_unit, fix_k=False)
+        tgt = labs_d50[idx]
+        cur_lab = forward(x)
+        res = cur_lab - tgt
+        err2 = np.sum(res * res, axis=1)
+        eps = 2e-3
+        m = len(idx)
+        n_opt = 3
+        eye3 = np.eye(n_opt, dtype=np.float64)
+        lam = np.full(m, 2.0, dtype=np.float64)
+        for _ in range(n_iters):
+            pert = np.repeat(x, n_opt, axis=0)
+            deltas = np.empty((m, n_opt), dtype=np.float64)
+            for ch in range(n_opt):
+                step = np.where(x[:, ch] + eps <= 1.0, eps, -eps)
+                deltas[:, ch] = step
+                pert[ch::n_opt, ch] = np.clip(x[:, ch] + step, 0.0, 1.0)
+            pl = forward(pert).reshape(m, n_opt, 3)
+            jac = np.transpose(pl - cur_lab[:, None, :], (0, 2, 1)) / deltas[:, None, :]
+            jt = np.transpose(jac, (0, 2, 1))
+            lhs = jt @ jac + lam[:, None, None] * eye3[None, :, :]
+            rhs = -np.einsum("mij,mj->mi", jt, res)
+            try:
+                du = np.linalg.solve(lhs, rhs[..., None])[..., 0]
+            except np.linalg.LinAlgError:
+                break
+            cand = x.copy()
+            cand[:, :n_opt] = np.clip(x[:, :n_opt] + np.clip(du, -0.15, 0.15), 0.0, 1.0)
+            if tac_unit is not None:
                 cand = _project_box_tac(cand, tac_unit, fix_k=False)
-                cl = forward(cand)
-                ce2 = np.sum((cl - tgt) ** 2, axis=1)
-                imp = ce2 < err2
-                x = np.where(imp[:, None], cand, x)
-                cur_lab = np.where(imp[:, None], cl, cur_lab)
-                res = cur_lab - tgt
-                err2 = np.where(imp, ce2, err2)
-            dev[idx] = x
+            cl = forward(cand)
+            ce2 = np.sum((cl - tgt) ** 2, axis=1)
+            imp = ce2 < err2
+            x = np.where(imp[:, None], cand, x)
+            cur_lab = np.where(imp[:, None], cl, cur_lab)
+            res = cur_lab - tgt
+            err2 = np.where(imp, ce2, err2)
+            lam = np.where(imp, np.maximum(lam * 0.5, 0.05), np.minimum(lam * 3.0, 200.0))
+        dev[idx] = x
 
     verified_labs = forward(dev)
     return dev, verified_labs
@@ -351,6 +383,7 @@ def build_devicelink_lut(
     knee: float | None = None,
     skin_guard: bool = True,
     hdr_max_nits: float = 1000.0,
+    flywheel_model=None,
 ) -> dict[str, Any]:
     """构建（并缓存）输入 RGB ↔ 目标印刷工艺的 3D DeviceLink + 跨媒介软打样 LUT。
 
@@ -370,8 +403,9 @@ def build_devicelink_lut(
     vc_d = resolve_viewing_condition(dst_vc)
     vc_p = resolve_viewing_condition(proof_vc) if proof_vc is not None else vc_s
     src_key = f"icc:{_sha16(src_icc_bytes)}" if src_icc_bytes else f"space:{src_space.lower()}"
+    fw_tag = f"fw:{flywheel_model.fingerprint}" if flywheel_model is not None else "icc"
     cache_key = (
-        f"{src_key}|{_sha16(dst_icc_bytes)}:{dst_device_space}|{gma}|{intent}|"
+        f"{src_key}|{_sha16(dst_icc_bytes)}:{dst_device_space}|{fw_tag}|{gma}|{intent}|"
         f"{grid_size}|{tac_limit}|{int(roundtrip_press)}|{knee}|{int(skin_guard)}|"
         f"{hdr_max_nits:.0f}|{_vc_fingerprint(vc_s)}|{_vc_fingerprint(vc_d)}|"
         f"{_vc_fingerprint(vc_p)}|{proof_display_space.lower()}"
@@ -397,6 +431,7 @@ def build_devicelink_lut(
         knee=knee,
         skin_guard=skin_guard,
         hdr_max_nits=hdr_max_nits,
+        flywheel_model=flywheel_model,
     )
 
     dev_vals, press_labs_d50 = _separate_labs_fast(
@@ -405,6 +440,7 @@ def build_devicelink_lut(
         dst_device_space,
         intent=intent,
         tac_limit=tac_limit,
+        flywheel_model=flywheel_model,
     )
 
     # 跨媒介软打样预览：印刷实样（可选经过 ICC 往返分色）在 dst_vc 下外观 → proof_vc 显示器 RGB
@@ -463,6 +499,8 @@ def build_devicelink_lut(
             "separation_roundtrip_p95_de00": round(float(np.percentile(de00_sep, 95)), 3),
             "tac_limit": round(float(tac_limit), 1) if tac_limit is not None else None,
             "max_tac_actual": round(max_tac, 1) if max_tac is not None else None,
+            "flywheel_applied": flywheel_model is not None,
+            "flywheel_version": flywheel_model.version if flywheel_model is not None else None,
         },
     }
     with _CACHE_LOCK:
@@ -584,6 +622,7 @@ def export_cube_lut(
     mode: str = "softproof_rgb",
     tac_limit: float | None = None,
     hdr_max_nits: float = 1000.0,
+    flywheel_model=None,
 ) -> dict[str, Any]:
     """一键生成并导出工业标准 ``.cube`` 3D LUT 文本及精度统计。"""
     if mode not in SUPPORTED_CUBE_MODES:
@@ -603,6 +642,7 @@ def export_cube_lut(
         tac_limit=tac_limit,
         roundtrip_press=(mode == "softproof_rgb"),
         hdr_max_nits=hdr_max_nits,
+        flywheel_model=flywheel_model,
     )
     lut = dl["softproof_lut"] if mode == "softproof_rgb" else dl["gma_pcs_rgb_lut"]
     stats = dl["stats"]
@@ -642,6 +682,7 @@ def softproof_and_convert_image(
     tac_limit: float | None = None,
     oog_threshold_ucs: float = 3.0,
     hdr_max_nits: float = 1000.0,
+    flywheel_model=None,
 ) -> dict[str, Any]:
     """经 M2 CAM16-UCS + 非凸 SMGBD GMA DeviceLink 对图像执行跨媒介软打样与 CMYK/RGB 分色。
 
@@ -684,6 +725,7 @@ def softproof_and_convert_image(
         tac_limit=tac_limit,
         roundtrip_press=True,
         hdr_max_nits=hdr_max_nits,
+        flywheel_model=flywheel_model,
     )
 
     # 1) 四面体插值执行整图分色（CMYK / RGB）

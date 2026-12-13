@@ -168,3 +168,41 @@ def export_display_measurement(display_id: str):
             "X-Content-SHA256": digest,
         },
     )
+
+
+@router.get("/{display_id}/characterization")
+def display_characterization(
+    display_id: str,
+    target_space: str = Query("srgb", description="比对目标标准空间（srgb / dci-p3 / adobe-rgb）"),
+):
+    """M3 显示器全色块 RGB→XYZ 建模色准分析与历史漂移预测。"""
+    try:
+        return _store.characterize(display_id, target_space=target_space)
+    except KeyError as e:
+        raise HTTPException(404, key_error_msg(e, "显示器档案或测量文件不存在")) from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@router.post("/{display_id}/calibration-cube")
+def export_display_calibration_cube(
+    display_id: str,
+    target_space: str = Query("srgb", description="目标标准空间（srgb / dci-p3）"),
+    grid_size: int = Query(17, description="3D LUT 尺寸（9 / 17 / 33）"),
+    download: bool = Query(False, description="True 直接下载 .cube 文件，False 返回 JSON"),
+):
+    """M3 导出显示器逆向补偿校色 3D LUT（Adobe .cube 格式）。"""
+    try:
+        out = _store.export_calibration_cube(display_id, target_space=target_space, grid_size=grid_size)
+    except KeyError as e:
+        raise HTTPException(404, key_error_msg(e, "显示器档案或测量文件不存在")) from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+    if download:
+        return Response(
+            content=out["cube_text"].encode("utf-8"),
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": content_disposition(out["filename"], fallback=out["filename"])},
+        )
+    return out

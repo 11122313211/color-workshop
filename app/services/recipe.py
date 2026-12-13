@@ -233,12 +233,14 @@ def predict_recipe(
     gcr_strategy: str | None = None,
     k_target: float | None = None,
     k_max: float = 100.0,
+    flywheel_model=None,
 ) -> dict:
     """给定目标 LAB，反查最优墨量配方。
 
     device_bias: 工艺级补偿偏置（0-1 单位，长度=通道数），作用于搜索种子并同步重算真实预测 Lab。
     tac_limit / gcr_strategy / k_target / k_max: CMYK 工艺可选印刷约束（总墨量上限 % 与 GCR 策略）；
         指定任一约束时自动切换至 M2 一维同色异谱流形约束分色器（``separate_cmyk_constrained``）。
+    flywheel_model: 可选 M3 激活飞轮校准前向模型（优先替代旧式 device_bias）。
 
     返回:
         target_lab / predicted_lab / recipe(通道名→百分比) / delta_e /
@@ -259,14 +261,18 @@ def predict_recipe(
             k_target=k_target,
             k_max=k_max,
             device_bias=device_bias,
+            flywheel_model=flywheel_model,
         )
 
-    forward = _build_forward(icc_bytes, channels)
+    forward = flywheel_model.predict if flywheel_model is not None else _build_forward(icc_bytes, channels)
+    if flywheel_model is not None:
+        device_bias = None
     target = np.asarray(target_lab, dtype=np.float64)
     unit_off = _unit_offsets(channels)
 
     key = _sha(icc_bytes)
-    lut_key = f"{key}:{LUT_LEVELS}:{channels}"
+    fw_tag = f":fw:{flywheel_model.fingerprint}" if flywheel_model is not None else ""
+    lut_key = f"{key}:{LUT_LEVELS}:{channels}{fw_tag}"
     with _cache_lock:
         cached_lut = _luts.get(lut_key)
         cached_interp = _interps.get(lut_key)
@@ -431,13 +437,15 @@ def forward_query(
     icc_bytes: bytes,
     device_space: str,
     values_pct,
+    *,
+    flywheel_model=None,
 ) -> dict:
     """正向查询：给定墨量配方（百分比）→ 预测 Lab。
 
-    用于工具箱的 CMYK→LAB 正查，与反查引擎共用同一变换与解码。
+    用于工具箱的 CMYK→LAB 正查，与反查引擎共用同一变换与解码（自动应用激活的 M3 飞轮模型）。
     """
     channels = SPACE_CHANNELS.get(device_space, 3)
-    forward = _build_forward(icc_bytes, channels)
+    forward = flywheel_model.predict if flywheel_model is not None else _build_forward(icc_bytes, channels)
     values = np.asarray(values_pct, dtype=np.float64).reshape(1, channels) / 100.0
     lab = forward(values)[0]
     names = CHANNEL_NAMES.get(channels, [f"CH{i}" for i in range(channels)])

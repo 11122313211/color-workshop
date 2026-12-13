@@ -106,7 +106,10 @@ def _project_box_tac(
 def _make_effective_forward(
     icc_bytes: bytes,
     device_bias=None,
+    flywheel_model=None,
 ) -> Callable[[np.ndarray], np.ndarray]:
+    if flywheel_model is not None:
+        return flywheel_model.predict
     forward = _build_forward(icc_bytes, 4)
     bias = None
     if device_bias is not None:
@@ -250,6 +253,7 @@ def solve_k_manifold(
     k_max: float = 100.0,
     method: str = "cie2000",
     device_bias=None,
+    flywheel_model=None,
 ) -> dict[str, Any]:
     """扫描目标 Lab 在 CMYK 工艺上的一维同色异谱 K-流形（K ∈ [0, k_max]）。
 
@@ -265,7 +269,7 @@ def solve_k_manifold(
     tac_cap = float(np.clip(tac_limit, 0.0, 400.0))
     target = np.asarray(target_lab, dtype=np.float64).reshape(3)
 
-    eff_forward = _make_effective_forward(icc_bytes, device_bias=device_bias)
+    eff_forward = _make_effective_forward(icc_bytes, device_bias=device_bias, flywheel_model=flywheel_model)
     k_grid = np.linspace(0.0, k_cap, n_k, dtype=np.float64)
     init_cmy = _initial_cmy_seeds_per_k(eff_forward, target, k_grid)
     cmyk, labs, jac4 = _batch_lm_fixed_k(eff_forward, target, init_cmy, k_grid)
@@ -388,6 +392,7 @@ def separate_cmyk_constrained(
     k_target: float | None = None,
     k_max: float = 100.0,
     device_bias=None,
+    flywheel_model=None,
 ) -> dict[str, Any]:
     """TAC + GCR 约束下的高精度 CMYK 分色反查（返回与 ``predict_recipe`` 兼容的超集字段）。"""
     strat = str(gcr_strategy).strip().lower()
@@ -404,7 +409,7 @@ def separate_cmyk_constrained(
     k_cap_unit = k_cap / 100.0
     target = np.asarray(target_lab, dtype=np.float64).reshape(3)
 
-    eff_forward = _make_effective_forward(icc_bytes, device_bias=device_bias)
+    eff_forward = _make_effective_forward(icc_bytes, device_bias=device_bias, flywheel_model=flywheel_model)
 
     # Step 1：沿 K 网格在 TAC 约束下求解完整同色异谱流形
     n_k = 21
