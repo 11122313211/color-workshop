@@ -308,7 +308,7 @@ function openDoctorModal() {
     <div style="display:flex;flex-direction:column;gap:8px">
       <div class="row" style="justify-content:space-between">
         <span>状态：<strong>${esc(d.verdict || d.status || "unknown")}</strong></span>
-        <span class="mono">v${esc(d.version || "0.14.0")}</span>
+        <span class="mono">v${esc(d.version || "0.15.0")}</span>
       </div>
       ${checks
         .map(
