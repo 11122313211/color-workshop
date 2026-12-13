@@ -66,13 +66,34 @@ export function apiGet(path, options = {}) {
   return request(path, options);
 }
 
-export function apiPost(path, body, options = {}) {
-  return request(path, {
+function shouldTrackRun(path) {
+  const clean = String(path || "").split("?")[0];
+  if (clean === "/api/engine/appearance") return false;
+  return (
+    clean.startsWith("/api/engine/") ||
+    clean.startsWith("/api/recipes") ||
+    clean.startsWith("/api/qc")
+  );
+}
+
+export async function apiPost(path, body, options = {}) {
+  const track = shouldTrackRun(path);
+  const t0 = track ? performance.now() : 0;
+  const res = await request(path, {
     ...options,
     method: "POST",
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     body: JSON.stringify(body),
   });
+  if (track && typeof window !== "undefined") {
+    const cleanPath = String(path || "").split("?")[0];
+    window.dispatchEvent(
+      new CustomEvent("cw:lastrun", {
+        detail: { path: cleanPath, ms: Math.max(1, Math.round(performance.now() - t0)) },
+      })
+    );
+  }
+  return res;
 }
 
 /** POST 原始字节（query 参数携带元数据，Content-Type: application/octet-stream） */

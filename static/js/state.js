@@ -14,6 +14,7 @@ export const state = {
   activeDisplayStatus: null,
   capabilities: null,
   doctor: null,
+  lastRun: null,
   /** 焦点色探针：{ label, lab: [L,a,b], appearance: {...} } */
   probe: {
     label: "中性灰 L50",
@@ -21,6 +22,19 @@ export const state = {
     appearance: null,
   },
 };
+
+export function setLastRun(info) {
+  state.lastRun = info || null;
+  emit("lastRun");
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("cw:lastrun", (e) => {
+    if (e.detail && typeof e.detail === "object") {
+      setLastRun(e.detail);
+    }
+  });
+}
 
 export function subscribe(fn) {
   listeners.add(fn);

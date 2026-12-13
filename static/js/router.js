@@ -2,7 +2,7 @@
  * 兼容旧路径自动重定向（#/recipes → #/separation，#/files → #/bridge，#/processes → #/lab，#/monitor → #/flywheel，#/tools → #/lab）
  */
 
-import { closeAllModals } from "./components.js";
+import { closeAllModals, closeAllPopovers } from "./components.js";
 
 const LEGACY_REDIRECTS = {
   "#/recipes": "#/separation",
@@ -49,6 +49,7 @@ export function navigate(hash) {
 async function resolve() {
   const myToken = ++navToken;
   runCleanups();
+  closeAllPopovers();
   closeAllModals();
 
   const raw = location.hash || "#/bridge";
@@ -61,8 +62,20 @@ async function resolve() {
   }
 
   const query = Object.fromEntries(new URLSearchParams(queryStr));
+  const stageScroll = document.getElementById("wb-stage");
   const stage = document.getElementById("view");
   const leftPanel = document.getElementById("left-panel");
+  const toolbar = document.getElementById("wb-toolbar");
+  const leftActions = document.getElementById("left-actions");
+
+  if (toolbar) {
+    toolbar.innerHTML = "";
+    toolbar.hidden = true;
+  }
+  if (leftActions) {
+    leftActions.innerHTML = "";
+    leftActions.hidden = true;
+  }
 
   for (const r of routes) {
     const m = rawHash.match(r.regex);
@@ -86,13 +99,17 @@ async function resolve() {
         activeCleanups.push(fn);
       };
       params.query = query;
+      params.route = firstSeg;
       params.signal = controller.signal;
       params.isActive = isActive;
       params.onCleanup = onCleanup;
       params.leftPanel = leftPanel;
+      params.toolbar = toolbar;
+      params.leftActions = leftActions;
 
       setActiveNav(firstSeg);
-      if (stage) stage.scrollTop = 0;
+      if (stageScroll) stageScroll.scrollTop = 0;
+      else if (stage) stage.scrollTop = 0;
       const maybeDispose = await r.renderFn(stage, leftPanel, params);
       if (typeof maybeDispose === "function") onCleanup(maybeDispose);
       return;

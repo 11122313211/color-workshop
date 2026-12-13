@@ -9,7 +9,7 @@
 </head>
 <body>
   <div class="wb-app" id="wb-app">
-    <!-- 顶部天头：固定高度 52px，不遮挡主区 -->
+    <!-- 顶部天头：固定高度 48px，普通流不遮挡主区 -->
     <header class="wb-header" role="banner">
       <div class="wb-header-left">
         <button class="icon-btn" id="btn-toggle-left" type="button" title="折叠/展开左侧参数栏" aria-label="折叠或展开左侧参数栏" aria-expanded="true">
@@ -21,29 +21,28 @@
           <span class="wb-ver">v0.14.0</span>
         </a>
         <nav class="wb-nav" aria-label="主工作区导航">
-          <button class="wb-nav-btn" type="button" data-route="#/bridge">
-            <span data-icon="compare"></span><span>输入↔输出映射</span>
+          <button class="wb-nav-btn" type="button" data-route="#/bridge" title="输入↔输出映射" aria-label="输入↔输出映射">
+            <span data-icon="compare"></span><span class="wb-nav-label">映射</span>
           </button>
-          <button class="wb-nav-btn" type="button" data-route="#/separation">
-            <span data-icon="sliders"></span><span>分色与 K-流形</span>
+          <button class="wb-nav-btn" type="button" data-route="#/separation" title="分色与 K-流形" aria-label="分色与 K-流形">
+            <span data-icon="sliders"></span><span class="wb-nav-label">分色</span>
           </button>
-          <button class="wb-nav-btn" type="button" data-route="#/flywheel">
-            <span data-icon="activity"></span><span>飞轮与校准闭环</span>
+          <button class="wb-nav-btn" type="button" data-route="#/flywheel" title="飞轮与校准闭环" aria-label="飞轮与校准闭环">
+            <span data-icon="activity"></span><span class="wb-nav-label">飞轮</span>
           </button>
-          <button class="wb-nav-btn" type="button" data-route="#/lab">
-            <span data-icon="flask"></span><span>设备与光谱实验室</span>
+          <button class="wb-nav-btn" type="button" data-route="#/lab" title="设备与光谱实验室" aria-label="设备与光谱实验室">
+            <span data-icon="flask"></span><span class="wb-nav-label">实验室</span>
           </button>
         </nav>
       </div>
 
       <div class="wb-header-right">
-        <!-- 全局工艺上下文选择器（4 工作区共享） -->
+        <!-- 全局工艺与观察条件选择器（全页唯一归属） -->
         <div class="wb-ctx-group" aria-label="全局工艺与观察条件">
-          <label class="wb-ctx-item" title="目标输出印刷工艺 ICC">
-            <span class="wb-ctx-label">目标工艺</span>
+          <label class="wb-ctx-item wb-ctx-proc" title="目标输出印刷工艺 ICC">
+            <span class="wb-ctx-label">工艺</span>
             <select id="global-process-select" class="wb-select" aria-label="选择目标工艺"></select>
           </label>
-          <span id="global-flywheel-pill" class="pill pill-muted" title="当前工艺校准飞轮状态">纯 ICC</span>
           <label class="wb-ctx-item wb-ctx-vc" title="观色环境条件（CIECAM16）">
             <span class="wb-ctx-label">观色</span>
             <select id="global-vc-select" class="wb-select" aria-label="选择目标观色条件">
@@ -56,9 +55,10 @@
           </label>
         </div>
 
-        <button class="icon-btn" id="btn-doctor-status" type="button" title="系统环境自诊断" aria-label="系统环境自诊断">
-          <span class="status-dot" id="doctor-dot"></span>
+        <button class="btn btn-sm wb-ctx-more" id="btn-header-ctx" type="button" title="上下文与系统状态" aria-label="上下文与系统状态" aria-expanded="false">
+          <span>上下文</span><span data-icon="chevronD"></span>
         </button>
+
         <button class="icon-btn" id="theme-btn" type="button" data-theme-toggle title="切换明暗主题" aria-label="切换明暗主题">
           <span data-icon="moon"></span>
         </button>
@@ -68,23 +68,57 @@
       </div>
     </header>
 
-    <!-- 三栏工作台主体（普通流布局，侧栏永不遮挡主画布） -->
+    <!-- 三栏工作台主体（普通流布局，侧栏可拖拽调宽；1024-1439 右栏收为图标轨） -->
     <div class="wb-body">
       <aside class="wb-left" id="wb-left" aria-label="当前工作区参数栏">
-        <div class="wb-panel-inner" id="left-panel"></div>
+        <div class="wb-panel-scroll wb-panel-inner" id="left-panel"></div>
+        <div class="wb-panel-actions" id="left-actions" hidden></div>
+        <div class="wb-resizer wb-resizer-left" data-resize="left" role="separator" aria-orientation="vertical" aria-label="拖拽调整左侧参数栏宽度" tabindex="0"></div>
       </aside>
 
       <main class="wb-stage" id="wb-stage" tabindex="-1">
+        <div class="wb-toolbar" id="wb-toolbar" role="toolbar" aria-label="工作区工具条" hidden></div>
         <div class="wb-stage-inner" id="view"></div>
       </main>
 
       <div class="wb-drawer-backdrop" id="wb-drawer-backdrop" hidden></div>
-      <aside class="wb-right" id="wb-right" aria-label="色貌探针与上下文检查器">
-        <div class="wb-panel-inner" id="right-panel"></div>
+
+      <aside class="wb-right" id="wb-right" aria-label="色貌探针与选中项检查器">
+        <div class="wb-resizer wb-resizer-right" data-resize="right" role="separator" aria-orientation="vertical" aria-label="拖拽调整右侧检查器宽度" tabindex="0"></div>
+        <div class="wb-panel-scroll wb-panel-inner" id="right-panel"></div>
       </aside>
+
+      <nav class="wb-rail" id="wb-rail" aria-label="检查器">
+        <button class="icon-btn" type="button" data-rail="probe" title="色貌探针" aria-label="色貌探针">
+          <span data-icon="crosshair"></span>
+        </button>
+        <button class="icon-btn" type="button" data-rail="detail" title="选中项详情" aria-label="选中项详情">
+          <span data-icon="info"></span>
+        </button>
+      </nav>
     </div>
 
-    <!-- 窄屏底部导航栏 -->
+    <!-- 底部状态条（24px，集中展示只读状态与最小化浮窗托盘） -->
+    <footer class="wb-statusbar" id="wb-statusbar" role="status">
+      <div class="wb-status-items">
+        <button class="sb-item" id="sb-flywheel" type="button" title="查看飞轮与校准闭环">
+          <span class="sb-dot" id="sb-fw-dot"></span>
+          <span id="sb-fw-text">纯 ICC</span>
+        </button>
+        <button class="sb-item" id="sb-display" type="button" title="软打样显示器门禁状态" aria-expanded="false">
+          <span class="sb-dot" id="sb-disp-dot"></span>
+          <span id="sb-disp-text">显示器 —</span>
+        </button>
+        <button class="sb-item" id="btn-doctor-status" type="button" title="系统环境自诊断" aria-label="系统环境自诊断">
+          <span class="status-dot" id="doctor-dot"></span>
+          <span>自诊断</span>
+        </button>
+        <span class="sb-item sb-static" id="sb-last-run" hidden></span>
+      </div>
+      <div class="wb-float-tray" id="wb-float-tray" aria-label="最小化浮窗托盘"></div>
+    </footer>
+
+    <!-- 窄屏底部导航栏（<768px） -->
     <nav class="wb-tabbar" aria-label="移动端主导航">
       <button class="wb-tab-btn" type="button" data-route="#/bridge"><span data-icon="compare"></span><span>映射</span></button>
       <button class="wb-tab-btn" type="button" data-route="#/separation"><span data-icon="sliders"></span><span>分色</span></button>
@@ -93,7 +127,7 @@
     </nav>
   </div>
 
-  <!-- 浮动画中画宿主层（z-index: 45，支持拖拽/缩放/贴边最小化） -->
+  <!-- 浮动画中画宿主层（z-index: 45-47，活动范围限定在主区矩形内） -->
   <div class="wb-float-host" id="wb-float-host" aria-live="off"></div>
 
   <script type="module" src="/static/js/main.js"></script>

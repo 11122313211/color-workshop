@@ -590,7 +590,7 @@ function syncModalA11y() {
   const top = modalStack[modalStack.length - 1];
   if (!top || !modalA11ySnapshot) return;
 
-  const backgrounds = [document.querySelector(".app"), ...document.querySelectorAll(".modal-mask")];
+  const backgrounds = [document.querySelector(".wb-app") || document.querySelector(".app"), ...document.querySelectorAll(".modal-mask")];
   backgrounds.forEach((el) => {
     if (!el) return;
     if (!modalA11ySnapshot.has(el)) {
@@ -773,4 +773,103 @@ export function observeRedraw(target, redrawFn) {
     window.removeEventListener("themechange", onTheme);
     mq.removeEventListener("change", onMq);
   };
+}
+
+/* ---------- 弹出面板（Popover：点击外部/Esc 关闭，自动翻转不超出视口） ---------- */
+let activePopover = null;
+
+export function closeAllPopovers({ restoreFocus = false } = {}) {
+  if (activePopover) {
+    activePopover.close({ restoreFocus });
+  }
+}
+
+export function popover(anchorEl, contentElOrHtml, { placement = "bottom-end", onClose } = {}) {
+  if (!anchorEl) return null;
+  // 若点同一锚点则切换关闭
+  if (activePopover && activePopover.anchorEl === anchorEl) {
+    activePopover.close({ restoreFocus: true });
+    return null;
+  }
+  closeAllPopovers({ restoreFocus: false });
+
+  const el = document.createElement("div");
+  el.className = "wb-popover";
+  el.setAttribute("role", "dialog");
+  el.tabIndex = -1;
+  if (typeof contentElOrHtml === "string") {
+    el.innerHTML = contentElOrHtml;
+  } else if (contentElOrHtml instanceof Node) {
+    el.appendChild(contentElOrHtml);
+  }
+  document.body.appendChild(el);
+  anchorEl.setAttribute("aria-expanded", "true");
+
+  function position() {
+    if (!anchorEl.isConnected || !el.isConnected) return;
+    const ar = anchorEl.getBoundingClientRect();
+    const pr = el.getBoundingClientRect();
+    const gap = 6;
+    const pad = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    const wantTop = placement.startsWith("top");
+    const wantEnd = placement.endsWith("end");
+
+    let top = wantTop ? ar.top - pr.height - gap : ar.bottom + gap;
+    if (!wantTop && top + pr.height > vh - pad && ar.top - pr.height - gap >= pad) {
+      top = ar.top - pr.height - gap;
+    } else if (wantTop && top < pad && ar.bottom + pr.height + gap <= vh - pad) {
+      top = ar.bottom + gap;
+    }
+    top = Math.min(Math.max(pad, top), Math.max(pad, vh - pr.height - pad));
+
+    let left = wantEnd ? ar.right - pr.width : ar.left;
+    left = Math.min(Math.max(pad, left), Math.max(pad, vw - pr.width - pad));
+
+    el.style.top = `${Math.round(top)}px`;
+    el.style.left = `${Math.round(left)}px`;
+  }
+
+  position();
+
+  let closed = false;
+  function close({ restoreFocus = false } = {}) {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener("pointerdown", onDocPointer, true);
+    document.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("resize", position);
+    window.removeEventListener("scroll", position, true);
+    el.remove();
+    anchorEl.setAttribute("aria-expanded", "false");
+    if (activePopover && activePopover.el === el) activePopover = null;
+    if (restoreFocus && typeof anchorEl.focus === "function" && anchorEl.isConnected) {
+      anchorEl.focus();
+    }
+    if (typeof onClose === "function") onClose();
+  }
+
+  function onDocPointer(e) {
+    if (el.contains(e.target) || anchorEl.contains(e.target)) return;
+    close({ restoreFocus: false });
+  }
+
+  function onKey(e) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close({ restoreFocus: true });
+    }
+  }
+
+  document.addEventListener("pointerdown", onDocPointer, true);
+  document.addEventListener("keydown", onKey, true);
+  window.addEventListener("resize", position);
+  window.addEventListener("scroll", position, true);
+
+  const api = { el, anchorEl, close, reposition: position };
+  activePopover = api;
+  return api;
 }
