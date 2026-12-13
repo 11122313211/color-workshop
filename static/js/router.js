@@ -3,6 +3,7 @@
  */
 
 import { closeAllModals, closeAllPopovers } from "./components.js";
+import { clearSelection } from "./state.js";
 
 const LEGACY_REDIRECTS = {
   "#/recipes": "#/separation",
@@ -51,6 +52,7 @@ async function resolve() {
   runCleanups();
   closeAllPopovers();
   closeAllModals();
+  clearSelection();
 
   const raw = location.hash || "#/bridge";
   const [rawHash, queryStr = ""] = raw.split("?");

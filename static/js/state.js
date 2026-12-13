@@ -15,6 +15,7 @@ export const state = {
   capabilities: null,
   doctor: null,
   lastRun: null,
+  selection: null,
   /** 焦点色探针：{ label, lab: [L,a,b], appearance: {...} } */
   probe: {
     label: "中性灰 L50",
@@ -26,6 +27,25 @@ export const state = {
 export function setLastRun(info) {
   state.lastRun = info || null;
   emit("lastRun");
+}
+
+export function setSelection(sel) {
+  if (!sel || typeof sel !== "object") {
+    clearSelection();
+    return;
+  }
+  state.selection = {
+    title: String(sel.title || ""),
+    rows: Array.isArray(sel.rows) ? sel.rows : [],
+    lab: Array.isArray(sel.lab) && sel.lab.length === 3 ? sel.lab.map((v) => Number(v) || 0) : null,
+  };
+  emit("selection");
+}
+
+export function clearSelection() {
+  if (state.selection === null) return;
+  state.selection = null;
+  emit("selection");
 }
 
 if (typeof window !== "undefined") {

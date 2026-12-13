@@ -831,7 +831,7 @@ button.sb-item:hover { background: var(--surface-2); color: var(--label); }
 .tray-btn .icon { width: 11px; height: 11px; }
 .tray-btn:hover { background: var(--accent); color: #fff; }
 
-/* ---------- 探针色块 & 通用辅助（保留兼容类） ---------- */
+/* ---------- 探针色块、迷你模式、选中项详情与手风琴 ---------- */
 .swatch {
   width: 34px;
   height: 34px;
@@ -848,6 +848,75 @@ button.sb-item:hover { background: var(--surface-2); color: var(--label); }
 }
 .probe-cell span { display: block; font-size: 10px; color: var(--label-3); }
 .probe-cell strong { font-family: var(--font-mono); font-size: 12px; }
+
+.probe-compact-row {
+  display: none;
+  align-items: center;
+  gap: 8px;
+}
+.probe-compact-swatch { width: 26px; height: 26px; border-radius: 6px; }
+.probe-compact-meta { min-width: 0; flex: 1; font-size: 11px; line-height: 1.35; }
+.dock-widget.is-compact .probe-compact-row { display: flex; }
+.dock-widget.is-compact .probe-full { display: none; }
+.dock-widget.is-compact .dock-widget-body { padding: 8px 10px; overflow: hidden; justify-content: center; }
+
+.inspector-detail-card { padding: 11px 12px; }
+.inspector-detail-empty { font-size: 12px; color: var(--label-3); padding: 6px 0 2px; }
+.detail-tbl { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.detail-tbl th, .detail-tbl td {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--separator);
+  vertical-align: top;
+}
+.detail-tbl tr:last-child th, .detail-tbl tr:last-child td { border-bottom: none; }
+.detail-tbl th { font-weight: 500; color: var(--label-2); text-align: left; padding-right: 8px; white-space: nowrap; }
+.detail-tbl td { text-align: right; color: var(--label); word-break: break-all; }
+
+/* 手风琴折叠分组（左栏与主区共用） */
+.disclosure {
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  overflow: hidden;
+}
+.disclosure-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  background: var(--surface-2);
+  color: var(--label);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+}
+.disclosure-head:hover { background: var(--surface-3); }
+.disclosure-head .chevron {
+  display: inline-flex;
+  color: var(--label-3);
+  transition: transform 0.15s ease;
+}
+.disclosure-head .chevron .icon { width: 13px; height: 13px; }
+.disclosure.open > .disclosure-head .chevron { transform: rotate(90deg); }
+.disclosure-body {
+  display: none;
+  padding: 10px;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px solid var(--separator);
+}
+.disclosure.open > .disclosure-body { display: flex; }
+
+/* 分段控件微调（支持图标与文本） */
+.seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.seg button .icon { width: 13px; height: 13px; }
 
 .subtabs { display: flex; flex-direction: column; gap: 4px; }
 .subtab-btn {

@@ -1,11 +1,11 @@
-/* 右侧检查器：可弹出/停靠的实时色貌探针（CIECAM16 / CAM16-UCS / JzAzBz / Oklab）+ 软打样门禁 + 工艺飞轮摘要 */
+/* 右侧检查器：可停靠/弹出的实时色貌探针（CIECAM16 / CAM16-UCS / JzAzBz / Oklab，支持迷你 HUD 模式）+ 选中项详情通道 */
 
 import { esc, labToCss } from "./components.js";
 import { createDockableWidget } from "./float-widget.js";
-import { getActiveProcess, state, subscribe, updateProbeLab } from "./state.js";
+import { state, subscribe, updateProbeLab } from "./state.js";
 
 let probeBody = null;
-let statusCard = null;
+let detailCard = null;
 let mounted = false;
 
 function renderProbeBody() {
@@ -17,49 +17,60 @@ function renderProbeBody() {
   const jz = appearance?.jzazbz;
   const ok = appearance?.oklab;
   const cmLab = appearance?.cross_media?.lab_d50_dst;
+  const labStr = lab.map((v) => Number(v).toFixed(1)).join(", ");
 
   probeBody.innerHTML = `
-    <div class="row" style="margin-bottom:8px">
-      <div class="swatch" style="background:${cssCol}" title="当前探针色"></div>
-      <div style="min-width:0;flex:1">
-        <div style="font-weight:600;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(label || "焦点色")}</div>
-        <div class="mono" style="color:var(--label-2);font-size:11px">D50 Lab [${lab.map((v) => Number(v).toFixed(1)).join(", ")}]</div>
+    <div class="probe-compact-row">
+      <div class="swatch probe-compact-swatch" style="background:${cssCol}" title="${esc(label || "当前探针色")}"></div>
+      <div class="probe-compact-meta">
+        <div class="mono">Lab [${labStr}]</div>
+        <div class="mono" style="color:var(--label-2)">J ${cam ? cam.J.toFixed(1) : "—"} · C ${cam ? cam.C.toFixed(1) : "—"} · h ${cam ? cam.h.toFixed(0) + "°" : "—"}</div>
       </div>
     </div>
 
-    <div class="row" style="gap:4px;margin-bottom:8px">
-      <input class="input" type="number" step="0.5" min="0" max="100" data-p="0" value="${Number(lab[0]).toFixed(1)}" aria-label="探针 L*" title="L*">
-      <input class="input" type="number" step="0.5" min="-128" max="128" data-p="1" value="${Number(lab[1]).toFixed(1)}" aria-label="探针 a*" title="a*">
-      <input class="input" type="number" step="0.5" min="-128" max="128" data-p="2" value="${Number(lab[2]).toFixed(1)}" aria-label="探针 b*" title="b*">
-    </div>
+    <div class="probe-full">
+      <div class="row" style="margin-bottom:8px">
+        <div class="swatch" style="background:${cssCol}" title="当前探针色"></div>
+        <div style="min-width:0;flex:1">
+          <div style="font-weight:600;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(label || "焦点色")}</div>
+          <div class="mono" style="color:var(--label-2);font-size:11px">D50 Lab [${labStr}]</div>
+        </div>
+      </div>
 
-    <div class="sec-title">CIECAM16 色貌（${esc(appearance?.src_viewing?.illuminant || "D65")}）</div>
-    <div class="probe-grid" style="margin-bottom:8px">
-      <div class="probe-cell"><span>J 明度</span><strong>${cam ? cam.J.toFixed(1) : "—"}</strong></div>
-      <div class="probe-cell"><span>C 彩度</span><strong>${cam ? cam.C.toFixed(1) : "—"}</strong></div>
-      <div class="probe-cell"><span>h° 色相</span><strong>${cam ? cam.h.toFixed(1) : "—"}</strong></div>
-      <div class="probe-cell"><span>Q 亮度</span><strong>${cam ? cam.Q.toFixed(1) : "—"}</strong></div>
-      <div class="probe-cell"><span>M 视彩度</span><strong>${cam ? cam.M.toFixed(1) : "—"}</strong></div>
-      <div class="probe-cell"><span>s 饱和度</span><strong>${cam ? cam.s.toFixed(1) : "—"}</strong></div>
-    </div>
+      <div class="row" style="gap:4px;margin-bottom:8px">
+        <input class="input" type="number" step="0.5" min="0" max="100" data-p="0" value="${Number(lab[0]).toFixed(1)}" aria-label="探针 L*" title="L*">
+        <input class="input" type="number" step="0.5" min="-128" max="128" data-p="1" value="${Number(lab[1]).toFixed(1)}" aria-label="探针 a*" title="a*">
+        <input class="input" type="number" step="0.5" min="-128" max="128" data-p="2" value="${Number(lab[2]).toFixed(1)}" aria-label="探针 b*" title="b*">
+      </div>
 
-    <div class="sec-title">感知均匀空间 &amp; 跨媒介迁移</div>
-    <div style="display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:var(--label-2)">
-      <div class="row" style="justify-content:space-between">
-        <span>CAM16-UCS</span>
-        <span class="mono">${ucs ? ucs.map((v) => v.toFixed(1)).join(", ") : "—"}</span>
+      <div class="sec-title">CIECAM16 色貌（${esc(appearance?.src_viewing?.illuminant || "D65")}）</div>
+      <div class="probe-grid" style="margin-bottom:8px">
+        <div class="probe-cell"><span>J 明度</span><strong>${cam ? cam.J.toFixed(1) : "—"}</strong></div>
+        <div class="probe-cell"><span>C 彩度</span><strong>${cam ? cam.C.toFixed(1) : "—"}</strong></div>
+        <div class="probe-cell"><span>h° 色相</span><strong>${cam ? cam.h.toFixed(1) : "—"}</strong></div>
+        <div class="probe-cell"><span>Q 亮度</span><strong>${cam ? cam.Q.toFixed(1) : "—"}</strong></div>
+        <div class="probe-cell"><span>M 视彩度</span><strong>${cam ? cam.M.toFixed(1) : "—"}</strong></div>
+        <div class="probe-cell"><span>s 饱和度</span><strong>${cam ? cam.s.toFixed(1) : "—"}</strong></div>
       </div>
-      <div class="row" style="justify-content:space-between">
-        <span>JzAzBz</span>
-        <span class="mono">${jz ? jz.map((v) => v.toFixed(3)).join(", ") : "—"}</span>
-      </div>
-      <div class="row" style="justify-content:space-between">
-        <span>Oklab</span>
-        <span class="mono">${ok ? ok.map((v) => v.toFixed(3)).join(", ") : "—"}</span>
-      </div>
-      <div class="row" style="justify-content:space-between">
-        <span>灯箱迁移 Lab</span>
-        <span class="mono">${cmLab ? cmLab.map((v) => v.toFixed(1)).join(", ") : "—"}</span>
+
+      <div class="sec-title">感知均匀空间 &amp; 跨媒介迁移</div>
+      <div style="display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:var(--label-2)">
+        <div class="row" style="justify-content:space-between">
+          <span>CAM16-UCS</span>
+          <span class="mono">${ucs ? ucs.map((v) => v.toFixed(1)).join(", ") : "—"}</span>
+        </div>
+        <div class="row" style="justify-content:space-between">
+          <span>JzAzBz</span>
+          <span class="mono">${jz ? jz.map((v) => v.toFixed(3)).join(", ") : "—"}</span>
+        </div>
+        <div class="row" style="justify-content:space-between">
+          <span>Oklab</span>
+          <span class="mono">${ok ? ok.map((v) => v.toFixed(3)).join(", ") : "—"}</span>
+        </div>
+        <div class="row" style="justify-content:space-between">
+          <span>灯箱迁移 Lab</span>
+          <span class="mono">${cmLab ? cmLab.map((v) => v.toFixed(1)).join(", ") : "—"}</span>
+        </div>
       </div>
     </div>
   `;
@@ -72,69 +83,56 @@ function renderProbeBody() {
   });
 }
 
-function renderStatusCard() {
-  if (!statusCard) return;
-  const proc = getActiveProcess();
-  const fw = state.flywheelStatus;
-  const disp = state.activeDisplayStatus;
+function renderDetailCard() {
+  if (!detailCard) return;
+  const sel = state.selection;
+  if (!sel) {
+    detailCard.innerHTML = `
+      <div class="sec-title" style="margin-top:0">选中项详情</div>
+      <div class="inspector-detail-empty">在主区选中一项查看详情</div>
+    `;
+    return;
+  }
 
-  const dispBadge =
-    disp?.status === "ok"
-      ? `<span class="badge badge-green">校准有效</span>`
-      : disp?.status === "expiring"
-      ? `<span class="badge badge-orange">即将到期</span>`
-      : `<span class="badge badge-muted">${esc(disp?.status_label || "未登记显示器")}</span>`;
-
-  const fwHtml =
-    fw && fw.active
-      ? `
-        <div class="row" style="justify-content:space-between">
-          <span>生产飞轮</span>
-          <span class="badge badge-green">v${fw.version} · ${fw.n_unique} 块</span>
-        </div>
-        <div class="row" style="justify-content:space-between;font-size:11.5px;color:var(--label-2)">
-          <span>误差收敛</span>
-          <span class="mono">ΔE ${fw.metrics?.pure_icc_mean_de00 ?? "—"} → ${fw.metrics?.after_flywheel_mean_de00 ?? "—"}</span>
-        </div>
+  const hasLab = Array.isArray(sel.lab) && sel.lab.length === 3;
+  const rowsHtml = (sel.rows || [])
+    .map(
+      ([k, v]) => `
+        <tr>
+          <th>${esc(k)}</th>
+          <td class="mono">${esc(v)}</td>
+        </tr>
       `
-      : `
-        <div class="row" style="justify-content:space-between">
-          <span>生产飞轮</span>
-          <span class="badge badge-muted">未启用（纯 ICC）</span>
-        </div>
-      `;
+    )
+    .join("");
 
-  statusCard.innerHTML = `
-    <div class="card" style="padding:11px 12px">
-      <div class="sec-title" style="margin-top:0">当前工艺上下文</div>
+  detailCard.innerHTML = `
+    <div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:8px">
+      <div style="min-width:0">
+        <div class="sec-title" style="margin-top:0">选中项详情</div>
+        <div style="font-weight:600;font-size:12.5px;word-break:break-word">${esc(sel.title || "已选项")}</div>
+      </div>
       ${
-        proc
-          ? `
-            <div style="font-weight:600;margin-bottom:4px">${esc(proc.name)}</div>
-            <div class="row-wrap" style="margin-bottom:8px">
-              <span class="proc-chip">${esc(proc.icc_meta?.device_space || "")}</span>
-              ${proc.paper ? `<span class="proc-chip">${esc(proc.paper)}</span>` : ""}
-              ${proc.measurement_condition ? `<span class="proc-chip">${esc(proc.measurement_condition)}</span>` : ""}
-            </div>
-            <div style="display:flex;flex-direction:column;gap:5px">${fwHtml}</div>
-          `
-          : `<div style="color:var(--label-2);font-size:12px">尚未导入印刷工艺 ICC，请在「设备与光谱实验室」上传。</div>`
+        hasLab
+          ? `<div class="swatch" style="width:26px;height:26px;border-radius:6px;background:${labToCss(sel.lab)}" title="Lab [${sel.lab.map((v) => v.toFixed(1)).join(", ")}]"></div>`
+          : ""
       }
     </div>
-
-    <div class="card" style="padding:11px 12px">
-      <div class="row" style="justify-content:space-between;margin-bottom:6px">
-        <span class="sec-title" style="margin:0">软打样显示器门禁</span>
-        ${dispBadge}
-      </div>
-      <div style="font-size:12px;color:var(--label-2)">
-        ${esc(disp?.name || "未激活显示器档案")}
-      </div>
-      <div style="font-size:11.5px;color:var(--label-3);margin-top:3px">
-        ${esc(disp?.message || "登记并校准显示器后可获得实测白点/亮度观察条件")}
-      </div>
-    </div>
+    ${
+      rowsHtml
+        ? `<table class="detail-tbl"><tbody>${rowsHtml}</tbody></table>`
+        : ""
+    }
+    ${
+      hasLab
+        ? `<button class="btn btn-sm btn-block" id="detail-send-probe" type="button" style="margin-top:8px">送入探针</button>`
+        : ""
+    }
   `;
+
+  detailCard.querySelector("#detail-send-probe")?.addEventListener("click", () => {
+    if (sel.lab) updateProbeLab(sel.lab, sel.title || "选中项");
+  });
 }
 
 export function mountRightInspector() {
@@ -144,6 +142,7 @@ export function mountRightInspector() {
   mounted = true;
 
   const dockSlot = document.createElement("div");
+  dockSlot.id = "inspector-probe-slot";
   host.appendChild(dockSlot);
 
   probeBody = document.createElement("div");
@@ -152,23 +151,21 @@ export function mountRightInspector() {
     title: "实时色貌探针（CIECAM16）",
     dockHost: dockSlot,
     bodyEl: probeBody,
-    defaultWidth: 330,
-    defaultHeight: 335,
+    defaultWidth: 320,
+    defaultHeight: 300,
+    compactBreakpoint: { w: 280, h: 240 },
   });
 
-  statusCard = document.createElement("div");
-  statusCard.style.display = "flex";
-  statusCard.style.flexDirection = "column";
-  statusCard.style.gap = "10px";
-  host.appendChild(statusCard);
+  detailCard = document.createElement("div");
+  detailCard.id = "inspector-detail";
+  detailCard.className = "card inspector-detail-card";
+  host.appendChild(detailCard);
 
   renderProbeBody();
-  renderStatusCard();
+  renderDetailCard();
 
   subscribe((topic) => {
     if (topic === "probe" || topic === "viewing" || topic === "bootstrap") renderProbeBody();
-    if (topic === "process" || topic === "flywheel" || topic === "displays" || topic === "bootstrap") {
-      renderStatusCard();
-    }
+    if (topic === "selection" || topic === "bootstrap") renderDetailCard();
   });
 }

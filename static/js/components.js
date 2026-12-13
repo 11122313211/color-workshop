@@ -260,20 +260,36 @@ export function sparkline(values, { width = 120, height = 30, tolerance = 2.0 } 
   </svg>`;
 }
 
-/* ---------- 折叠披露 ---------- */
-export function disclosure(title, bodyHtml, open = false) {
-  return `<div class="disclosure ${open ? "open" : ""}">
-    <button class="disclosure-head" type="button" aria-expanded="${open ? "true" : "false"}"><span class="chevron">${icon("chevronR")}</span><span>${esc(title)}</span></button>
+/* ---------- 折叠披露（手风琴，支持 localStorage 记忆） ---------- */
+export function disclosure(title, bodyHtml, open = false, key = "") {
+  const storageKey = key ? (key.startsWith("cw.acc.") ? key : `cw.acc.${key}`) : "";
+  let isOpen = Boolean(open);
+  if (storageKey) {
+    try {
+      const saved = localStorage.getItem(storageKey);
+      if (saved === "1") isOpen = true;
+      else if (saved === "0") isOpen = false;
+    } catch (_) { /* 忽略存储异常 */ }
+  }
+  return `<div class="disclosure ${isOpen ? "open" : ""}"${storageKey ? ` data-acc-key="${esc(storageKey)}"` : ""}>
+    <button class="disclosure-head" type="button" aria-expanded="${isOpen ? "true" : "false"}"><span class="chevron">${icon("chevronR")}</span><span>${esc(title)}</span></button>
     <div class="disclosure-body">${bodyHtml}</div>
   </div>`;
 }
 export function bindDisclosures(root) {
+  if (!root) return;
   root.querySelectorAll(".disclosure-head").forEach((btn) => {
+    if (btn.dataset.accBound === "1") return;
+    btn.dataset.accBound = "1";
     btn.addEventListener("click", () => {
       const wrap = btn.closest(".disclosure");
       if (!wrap) return;
       const isOpen = wrap.classList.toggle("open");
       btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+      const key = wrap.dataset.accKey;
+      if (key) {
+        try { localStorage.setItem(key, isOpen ? "1" : "0"); } catch (_) {}
+      }
     });
   });
 }
@@ -872,4 +888,60 @@ export function popover(anchorEl, contentElOrHtml, { placement = "bottom-end", o
   const api = { el, anchorEl, close, reposition: position };
   activePopover = api;
   return api;
+}
+
+/* ---------- 分段切换组件（工具条 Tab / 视图切换，支持键盘方向键） ---------- */
+export function segmented(items, activeValue, onChange) {
+  const wrap = document.createElement("div");
+  wrap.className = "seg";
+  wrap.setAttribute("role", "tablist");
+
+  const buttons = (items || []).map((item) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.setAttribute("role", "tab");
+    btn.dataset.segVal = item.value;
+    if (item.title) btn.title = item.title;
+    const isAct = item.value === activeValue;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-selected", isAct ? "true" : "false");
+    btn.tabIndex = isAct ? 0 : -1;
+    btn.innerHTML = `${item.iconName ? icon(item.iconName) : ""}<span>${esc(item.label)}</span>`;
+    wrap.appendChild(btn);
+    return btn;
+  });
+
+  function select(value, { fire = true, focus = false } = {}) {
+    buttons.forEach((b) => {
+      const match = b.dataset.segVal === value;
+      b.classList.toggle("active", match);
+      b.setAttribute("aria-selected", match ? "true" : "false");
+      b.tabIndex = match ? 0 : -1;
+      if (match && focus) b.focus();
+    });
+    if (fire && typeof onChange === "function") onChange(value);
+  }
+
+  wrap.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-seg-val]");
+    if (!btn || btn.classList.contains("active")) return;
+    select(btn.dataset.segVal, { fire: true, focus: false });
+  });
+
+  wrap.addEventListener("keydown", (e) => {
+    const idx = buttons.findIndex((b) => b === document.activeElement);
+    if (idx < 0) return;
+    let next = -1;
+    if (e.key === "ArrowRight") next = (idx + 1) % buttons.length;
+    else if (e.key === "ArrowLeft") next = (idx - 1 + buttons.length) % buttons.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = buttons.length - 1;
+    if (next >= 0 && next !== idx) {
+      e.preventDefault();
+      select(buttons[next].dataset.segVal, { fire: true, focus: true });
+    }
+  });
+
+  wrap.setValue = (val) => select(val, { fire: false, focus: false });
+  return wrap;
 }
