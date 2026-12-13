@@ -248,6 +248,7 @@ class SpotCheckResponse(BaseModel):
     process_name: str = ""
     device_space: str = ""
     icc_sha256: str = ""
+    flywheel_applied: bool = False
     tolerance: float = 2.0
     verdict: str = "verified"
     summary: dict = {}

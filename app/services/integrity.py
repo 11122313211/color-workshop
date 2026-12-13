@@ -1,18 +1,17 @@
-"""数据完整性审计与修复（V0.11）。
+"""数据完整性审计与修复。
 
 审计范围
 --------
 - active / archived 工艺计数；
-- 孤儿派生记录：配方、补偿模型、校准轮次、护照（``process_id`` 已不存在）；
-- 孤儿证据记录：测量会话、主观评价（未 detach）、签样（未 orphaned）；
+- 孤儿派生记录：配方、补偿模型、飞轮校准模型、校准轮次（``process_id`` 已不存在）；
+- 孤儿证据记录：测量会话、主观评价、2AFC 偏好记录（未 detach）；
 - 缺失 ICC（仅报告，绝不伪造）；
 - 未被任何工艺引用的 ICC 文件（移至 ``data/orphaned_icc/`` 隔离）。
 
 修复策略（显式 apply 才写盘）
 ----------------------------
-- 测量会话 / 评价：解绑保留，写 ``detached_from_process`` / ``detached_at``；
-- 签样：保留并标记 ``orphaned_at`` / ``orphan_reason``；
-- 派生记录（配方/补偿/校准/护照）：删除；
+- 测量会话 / 主观评价 / 2AFC 偏好：解绑保留，写 ``detached_from_process`` / ``detached_at``；
+- 派生记录（配方/补偿/飞轮/校准）：删除；
 - 未引用 ICC：移动到隔离目录，重名自动追加序号。
 
 ``dry_run=True`` 为默认值，只生成计划，绝不创建目录或写任何文件。
@@ -28,7 +27,6 @@ from .filedb import JsonStore, MAINTENANCE_LOCK
 from .processes import DATA_DIR, PROFILE_DIR, ProcessStore
 
 ORPHANED_ICC_DIR = DATA_DIR / "orphaned_icc"
-ORPHAN_REASON_MISSING_PROCESS = "process_missing"
 
 # 修复动作定义：action 为稳定标识；aliases 兼容按类别/详情键筛选。
 ACTION_SPECS: tuple[dict, ...] = (
@@ -59,6 +57,19 @@ ACTION_SPECS: tuple[dict, ...] = (
         ),
     },
     {
+        "action": "detach_orphan_gma_preferences",
+        "category": "gma_preferences",
+        "detail": "orphan_gma_preferences",
+        "description": "孤儿 2AFC 偏好记录解绑保留（写 detached_from_process/detached_at）",
+        "aliases": (
+            "detach_gma_preferences",
+            "detach_preferences",
+            "orphan_gma_preferences",
+            "gma_preferences",
+            "preferences",
+        ),
+    },
+    {
         "action": "delete_orphan_recipes",
         "category": "recipes",
         "detail": "orphan_recipes",
@@ -78,6 +89,18 @@ ACTION_SPECS: tuple[dict, ...] = (
             "delete_compensations",
             "orphan_compensations",
             "compensation",
+        ),
+    },
+    {
+        "action": "delete_orphan_flywheels",
+        "category": "flywheels",
+        "detail": "orphan_flywheels",
+        "description": "删除孤儿飞轮校准模型（派生数据）",
+        "aliases": (
+            "delete_flywheels",
+            "orphan_flywheels",
+            "flywheel",
+            "flywheels",
         ),
     },
     {
@@ -115,11 +138,6 @@ def _store(name: str) -> JsonStore:
     return JsonStore(DATA_DIR / name)
 
 
-def _raw_passport_versions(bucket: dict) -> list:
-    versions = bucket.get("versions") if isinstance(bucket, dict) else None
-    return versions if isinstance(versions, list) else []
-
-
 def _issue_item_process(doc: dict, key: str = "process_id") -> str:
     return str(doc.get(key, "") or "")
 
@@ -135,13 +153,15 @@ def build_report() -> dict:
 
     recipe_docs = list(_store("recipes.json").all().values())
     compensation_docs = _store("compensations.json").all()
+    flywheel_docs = _store("flywheels.json").all()
     calibration_docs = list(_store("calibrations.json").all().values())
 
-    from .evaluations import EvaluationStore
+    from .evaluations import EvaluationStore, PairwisePreferenceStore
     from .measurements import MeasurementStore
 
     sessions = MeasurementStore().list_sessions()
     evaluations = EvaluationStore().list_evaluations()
+    gma_preferences = PairwisePreferenceStore().list_trials()
 
     orphan_recipes = [
         doc for doc in recipe_docs
@@ -150,6 +170,11 @@ def build_report() -> dict:
     orphan_compensations = [
         {**doc, "process_id": str(pid)}
         for pid, doc in compensation_docs.items()
+        if isinstance(doc, dict) and str(pid) not in process_ids
+    ]
+    orphan_flywheels = [
+        {**doc, "process_id": str(pid)}
+        for pid, doc in flywheel_docs.items()
         if isinstance(doc, dict) and str(pid) not in process_ids
     ]
     orphan_calibrations = [
@@ -169,6 +194,13 @@ def build_report() -> dict:
         and _issue_item_process(evaluation) not in process_ids
         and not evaluation.get("detached_from_process")
         and not evaluation.get("detached_at")
+    ]
+    orphan_gma_preferences = [
+        pref for pref in gma_preferences
+        if _issue_item_process(pref)
+        and _issue_item_process(pref) not in process_ids
+        and not pref.get("detached_from_process")
+        and not pref.get("detached_at")
     ]
 
     missing_icc = []
@@ -236,6 +268,16 @@ def build_report() -> dict:
             }
             for doc in orphan_compensations
         ],
+        "orphan_flywheels": [
+            {
+                "process_id": doc.get("process_id", ""),
+                "icc_sha256": doc.get("icc_sha256", ""),
+                "version": int(doc.get("version", 0) or 0),
+                "n_unique": int(doc.get("n_unique", 0) or 0),
+                "fitted_at": doc.get("fitted_at", ""),
+            }
+            for doc in orphan_flywheels
+        ],
         "orphan_calibrations": [
             {
                 "id": doc.get("id", ""),
@@ -264,6 +306,15 @@ def build_report() -> dict:
             }
             for evaluation in orphan_evaluations
         ],
+        "orphan_gma_preferences": [
+            {
+                "id": pref.get("id", ""),
+                "process_id": pref.get("process_id", ""),
+                "scene_type": pref.get("scene_type", ""),
+                "created_at": pref.get("created_at", ""),
+            }
+            for pref in orphan_gma_preferences
+        ],
         "missing_icc": missing_icc,
         "unreferenced_icc": unreferenced_icc,
     }
@@ -274,14 +325,18 @@ def build_report() -> dict:
         "processes_total": len(process_docs),
         "recipes_total": len(recipe_docs),
         "compensations_total": len(compensation_docs),
+        "flywheels_total": len(flywheel_docs),
         "calibrations_total": len(calibration_docs),
         "measurement_sessions_total": len(sessions),
         "evaluations_total": len(evaluations),
+        "gma_preferences_total": len(gma_preferences),
         "orphan_recipes": len(orphan_recipes),
         "orphan_compensations": len(orphan_compensations),
+        "orphan_flywheels": len(orphan_flywheels),
         "orphan_calibrations": len(orphan_calibrations),
         "orphan_measurement_sessions": len(orphan_sessions),
         "orphan_evaluations": len(orphan_evaluations),
+        "orphan_gma_preferences": len(orphan_gma_preferences),
         "missing_icc": len(missing_icc),
         "unreferenced_icc": len(unreferenced_icc),
     }
@@ -290,9 +345,11 @@ def build_report() -> dict:
         for key in (
             "orphan_recipes",
             "orphan_compensations",
+            "orphan_flywheels",
             "orphan_calibrations",
             "orphan_measurement_sessions",
             "orphan_evaluations",
+            "orphan_gma_preferences",
             "missing_icc",
             "unreferenced_icc",
         )
@@ -305,9 +362,7 @@ def build_report() -> dict:
             continue
         if spec["detail"] == "unreferenced_icc":
             ids = [item.get("filename", "") for item in items]
-        elif spec["category"] == "compensations":
-            ids = [item.get("process_id", "") for item in items]
-        elif spec["category"] == "passports":
+        elif spec["category"] in ("compensations", "flywheels"):
             ids = [item.get("process_id", "") for item in items]
         else:
             ids = [item.get("id", "") for item in items]
@@ -413,6 +468,7 @@ def _repair_impl(dry_run: bool, specs: list[dict]) -> dict:
         "deleted": {
             "recipes": summary["orphan_recipes"] if _has(specs, "delete_orphan_recipes") else 0,
             "compensations": summary["orphan_compensations"] if _has(specs, "delete_orphan_compensations") else 0,
+            "flywheels": summary["orphan_flywheels"] if _has(specs, "delete_orphan_flywheels") else 0,
             "calibrations": summary["orphan_calibrations"] if _has(specs, "delete_orphan_calibrations") else 0,
         },
         "detached": {
@@ -424,6 +480,10 @@ def _repair_impl(dry_run: bool, specs: list[dict]) -> dict:
                 summary["orphan_evaluations"]
                 if _has(specs, "detach_orphan_evaluations") else 0
             ),
+            "gma_preferences": (
+                summary["orphan_gma_preferences"]
+                if _has(specs, "detach_orphan_gma_preferences") else 0
+            ),
         },
         "quarantined": {
             "icc_files": (
@@ -434,8 +494,8 @@ def _repair_impl(dry_run: bool, specs: list[dict]) -> dict:
     }
 
     executed = {
-        "deleted": {"recipes": 0, "compensations": 0, "calibrations": 0},
-        "detached": {"measurement_sessions": 0, "evaluations": 0},
+        "deleted": {"recipes": 0, "compensations": 0, "flywheels": 0, "calibrations": 0},
+        "detached": {"measurement_sessions": 0, "evaluations": 0, "gma_preferences": 0},
         "quarantined": {"icc_files": 0},
         "skipped": {"items": 0},
     }
@@ -467,8 +527,8 @@ def _repair_impl(dry_run: bool, specs: list[dict]) -> dict:
         "actions": action_results,
         "planned": planned,
         "counts": executed if not dry_run else {
-            "deleted": {"recipes": 0, "compensations": 0, "calibrations": 0},
-            "detached": {"measurement_sessions": 0, "evaluations": 0},
+            "deleted": {"recipes": 0, "compensations": 0, "flywheels": 0, "calibrations": 0},
+            "detached": {"measurement_sessions": 0, "evaluations": 0, "gma_preferences": 0},
             "quarantined": {"icc_files": 0},
             "skipped": {"items": 0},
         },
@@ -526,6 +586,23 @@ def _apply(details: dict, specs: list[dict], executed: dict) -> None:
 
         store.update(_detach_ev)
 
+    if "detach_orphan_gma_preferences" in selected and details["orphan_gma_preferences"]:
+        store = _store("gma_preferences.json")
+
+        def _detach_pref(data: dict) -> None:
+            for item in details["orphan_gma_preferences"]:
+                tid = item.get("id", "")
+                doc = data.get(tid)
+                if not isinstance(doc, dict) or doc.get("process_id") != item.get("process_id"):
+                    executed["skipped"]["items"] += 1
+                    continue
+                doc["process_id"] = ""
+                doc["detached_from_process"] = item.get("process_id", "")
+                doc["detached_at"] = now
+                executed["detached"]["gma_preferences"] += 1
+
+        store.update(_detach_pref)
+
     if "delete_orphan_recipes" in selected and details["orphan_recipes"]:
         store = _store("recipes.json")
         keys = [item.get("id", "") for item in details["orphan_recipes"]]
@@ -538,6 +615,17 @@ def _apply(details: dict, specs: list[dict], executed: dict) -> None:
         keys = [item.get("process_id", "") for item in details["orphan_compensations"]]
         removed = store.delete_many(keys)
         executed["deleted"]["compensations"] += removed
+        executed["skipped"]["items"] += max(0, len(keys) - removed)
+
+    if "delete_orphan_flywheels" in selected and details["orphan_flywheels"]:
+        from .flywheel import evict_flywheel_cache
+
+        store = _store("flywheels.json")
+        keys = [item.get("process_id", "") for item in details["orphan_flywheels"]]
+        removed = store.delete_many(keys)
+        for pid in keys:
+            evict_flywheel_cache(pid)
+        executed["deleted"]["flywheels"] += removed
         executed["skipped"]["items"] += max(0, len(keys) - removed)
 
     if "delete_orphan_calibrations" in selected and details["orphan_calibrations"]:

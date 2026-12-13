@@ -54,9 +54,6 @@ export const STANDARD_GAMUTS = [
   },
 ];
 
-/** sRGB 参考原色 xy 色度坐标（向后兼容旧引用） */
-export const SRGB_XY = STANDARD_GAMUTS[0].points;
-
 /* ---------- canvas2d 渲染器（2D + 斜投影伪 3D） ---------- */
 
 // 归一化 Lab → 三维坐标：a,b ∈ [-128,128] → [0,1]；L ∈ [0,100] → z ∈ [0,1]

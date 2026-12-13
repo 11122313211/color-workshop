@@ -21,7 +21,7 @@ import json
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..services.lifecycle import archived_detail, is_archived
-from ..services.measurements import MEASUREMENT_CONDITIONS, MeasurementStore
+from ..services.measurements import MeasurementStore
 from ..services.processes import ProcessStore
 from ._http import (
     MAX_EVAL_JSON_BYTES,

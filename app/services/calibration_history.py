@@ -212,10 +212,6 @@ def round_no_for(store: CalibrationStore, process_id: str, session_id: str,
     return len(rounds) + 1
 
 
-def bias_snapshot(bias) -> list[float]:
-    return [round(float(v), 4) for v in (bias or [])]
-
-
 def trend_series(rounds: list[dict]) -> list[float]:
     """max ΔE 时间序列（收敛 sparkline 用）。"""
     ordered = sorted(rounds, key=_round_order)

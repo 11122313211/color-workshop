@@ -1,6 +1,6 @@
 """工艺库路由：ICC 上传/替换、工艺 CRUD、归档生命周期、色域采样与列表摘要。
 
-V0.11：DELETE 默认归档；永久清理只允许已归档工艺，且保留测量/评价/签样证据。
+DELETE 默认归档；永久清理只允许已归档工艺，删除派生记录并保留测量/评价/2AFC 证据。
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from ..models.schemas import ProcessArchiveRequest
 from ..services.compensation import CompensationStore
+from ..services.flywheel import FlywheelStore
 from ..services.icc import IccParseError, inspect_and_validate
 from ..services.lifecycle import (
     ProcessNotArchivedError,
@@ -35,6 +36,7 @@ router = APIRouter(prefix="/api/processes", tags=["processes"])
 
 process_store = ProcessStore()
 _compensations = CompensationStore()
+_flywheels = FlywheelStore()
 
 
 def _ensure_active(doc: dict) -> None:
@@ -191,8 +193,9 @@ async def replace_icc(
         raise HTTPException(409, detail=archived_detail()) from e
     except Exception as e:  # noqa: BLE001 —— 无效 ICC 文件
         raise HTTPException(400, f"无法解析 ICC 文件: {e}") from e
-    # ICC 更换 → 补偿模型即刻失效（新 ICC 墨量行为可能完全不同）
+    # ICC 更换 → 补偿模型与飞轮模型即刻失效（新 ICC 墨量行为可能完全不同）
     _compensations.reset(pid)
+    _flywheels.reset(pid)
     return {
         "status": "replaced",
         "process": new_doc,
@@ -239,7 +242,7 @@ def permanent_delete_process(
     pid: str,
     confirm: str = Query("", description="必须等于工艺 id 以确认永久清理"),
 ):
-    """永久清理已归档工艺：删除派生记录，解绑测量/评价，签样标记 orphaned。"""
+    """永久清理已归档工艺：删除派生记录（配方/补偿/飞轮/校准），解绑测量/评价/2AFC 证据。"""
     doc = process_store.get(pid)
     if not doc:
         raise HTTPException(404, "工艺不存在")

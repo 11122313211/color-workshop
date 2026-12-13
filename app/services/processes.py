@@ -388,7 +388,6 @@ _REFERENCE_GAMUTS_UV: dict[str, np.ndarray] = {
     k: xy_to_uv_prime(np.asarray(v, dtype=np.float64))
     for k, v in _REFERENCE_GAMUTS_XY.items()
 }
-_SRGB_PRIMARIES_XY = _REFERENCE_GAMUTS_XY["srgb"]
 
 
 def _sample_cmyk_boundary(k: int = 9) -> np.ndarray:
@@ -535,19 +534,6 @@ def _convex_hull_indices(points) -> list[int]:
     upper = half(range(n - 1, -1, -1))
     hull = lower[:-1] + upper[:-1]
     return [int(idx[i]) for i in hull] if len(hull) >= 3 else []
-
-
-def _point_in_srgb_triangle(xy) -> bool:
-    """判断 xy 色度点是否位于 sRGB 原色三角形内（近似覆盖率用）。"""
-    (x1, y1), (x2, y2), (x3, y3) = _SRGB_PRIMARIES_XY
-    x, y = float(xy[0]), float(xy[1])
-    denom = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3)
-    if abs(denom) < 1e-12:
-        return False
-    a = ((y2 - y3) * (x - x3) + (x3 - x2) * (y - y3)) / denom
-    b = ((y3 - y1) * (x - x3) + (x1 - x3) * (y - y3)) / denom
-    c = 1.0 - a - b
-    return a >= -1e-9 and b >= -1e-9 and c >= -1e-9
 
 
 def sample_process_gamut(process: dict, levels: int = 6, intent: str = "relative") -> dict:

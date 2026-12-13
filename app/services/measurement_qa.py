@@ -6,7 +6,7 @@
 全部规则作用于**已序列化的记录 dict**（patches 为存储层形状），
 保证追加导入后可对整个会话重新分级（复测一致性是会话级属性）。
 
-规则（对应 docs/V0.5-实施规划.md §3 风险清单 R1-R8）：
+规则（对应 docs/archive/V0.5-实施规划.md §3 风险清单 R1-R8）：
 1. 复测一致性 —— 复测模式下同标签跨记录 ΔE≤0.4，未开启复测声明 → warning；
 2. 纸白校验 —— 纸白块 Lab 本征合理性与（可选）工艺 ICC 纸白比对；
 3. 交叉校验 —— Lab↔XYZ 跨条件探测 / 光谱↔Lab 积分复算，最强转录探针；
@@ -104,12 +104,8 @@ def _is_white_patch(p: dict) -> bool:
     return False
 
 
-def _effective_labs(patches: list[dict]) -> list[list[float] | None]:
-    """补丁生效 Lab 列表：仪器报告值优先，光谱积分值兜底。"""
-    return [p.get("lab") or p.get("lab_integrated") for p in patches]
-
-
 def effective_lab(patch: dict) -> list[float] | None:
+    """色块生效 Lab：仪器报告值优先，光谱积分值兜底。"""
     return patch.get("lab") or patch.get("lab_integrated")
 
 

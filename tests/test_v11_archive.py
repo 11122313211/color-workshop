@@ -9,8 +9,9 @@ from PIL import Image
 
 from app.services.calibration_history import CalibrationStore
 from app.services.compensation import CompensationStore
-from app.services.evaluations import EvaluationStore
+from app.services.evaluations import EvaluationStore, PairwisePreferenceStore
 from app.services.filedb import JsonStore
+from app.services.flywheel import FlywheelStore
 from app.services.measurements import MeasurementStore
 from app.services.processes import DATA_DIR, PROFILE_DIR, ProcessStore
 from app.services.recipe import RecipeStore
@@ -74,6 +75,14 @@ def _seed_dependencies(proc: dict) -> dict:
     comp = CompensationStore().accumulate(
         pid, proc["icc_sha256"], [0.01, -0.01, 0.0, 0.0]
     )
+    flywheel_doc = {
+        "process_id": pid,
+        "icc_sha256": proc["icc_sha256"],
+        "version": 1,
+        "n_unique": 28,
+        "fitted_at": "2026-01-01T08:00:00",
+    }
+    JsonStore(DATA_DIR / "flywheels.json").put(pid, flywheel_doc)
     calibration = CalibrationStore().save_round(
         pid,
         proc["icc_sha256"],
@@ -90,26 +99,36 @@ def _seed_dependencies(proc: dict) -> dict:
         "V0.11 归档测试仪", calibrated_at="2026-01-01T08:00:00", process_id=pid
     )
     evaluation = EvaluationStore().create_evaluation("book", "V0.11 归档评价", pid)
+    preference = PairwisePreferenceStore().add_trial(
+        "cam16_ucs", "sgck", "a", scene_type="general", process_id=pid
+    )
     return {
         "recipe": recipe,
         "compensation": comp,
+        "flywheel": flywheel_doc,
         "calibration": calibration,
         "session": session,
         "evaluation": evaluation,
+        "preference": preference,
     }
 
 
 def _cleanup_side_records(pid: str) -> None:
     RecipeStore().remove_process(pid)
     CompensationStore().reset(pid)
+    FlywheelStore().reset(pid)
     CalibrationStore().remove_process(pid)
     for session in MeasurementStore().list_sessions():
-        if session.get("process_id") == pid:
+        if session.get("process_id") == pid or session.get("detached_from_process") == pid:
             MeasurementStore().delete_session(session["id"])
     evaluations = JsonStore(DATA_DIR / "evaluations.json")
     for eid, doc in list(evaluations.all().items()):
-        if doc.get("process_id") == pid:
+        if doc.get("process_id") == pid or doc.get("detached_from_process") == pid:
             evaluations.delete(eid)
+    prefs = JsonStore(DATA_DIR / "gma_preferences.json")
+    for tid, doc in list(prefs.all().items()):
+        if doc.get("process_id") == pid or doc.get("detached_from_process") == pid:
+            prefs.delete(tid)
 
 
 def _dependency_count(payload: dict, key: str) -> int:
@@ -326,9 +345,11 @@ def test_dependencies_counts_and_blockers(api_client, process_factory):
         for key in (
             "recipes",
             "compensation",
+            "flywheel",
             "calibrations",
             "measurement_sessions",
             "evaluations",
+            "gma_preferences",
         ):
             assert _dependency_count(deps, key) >= 1, (key, deps)
         assert "blockers" in deps
@@ -355,13 +376,16 @@ def test_permanent_cleanup_counts_and_detaches(api_client, process_factory):
         assert result["deleted"]["icc"] == 1
         assert result["deleted"]["recipes"] == 1
         assert result["deleted"]["compensation"] == 1
+        assert result["deleted"]["flywheel"] == 1
         assert result["deleted"]["calibrations"] == 1
         assert result["detached"]["measurement_sessions"] == 1
         assert result["detached"]["evaluations"] == 1
+        assert result["detached"]["gma_preferences"] == 1
         assert api_client.get(f"/api/processes/{pid}").status_code == 404
         assert not icc_path.exists()
         assert RecipeStore().get(deps["recipe"]["id"]) is None
         assert CompensationStore().get(pid) is None
+        assert FlywheelStore().get(pid) is None
         assert CalibrationStore().list_for_process(pid) == []
 
         session = MeasurementStore().get_session(deps["session"]["id"])
@@ -375,5 +399,38 @@ def test_permanent_cleanup_counts_and_detaches(api_client, process_factory):
         assert evaluation.get("process_id") in ("", None)
         assert evaluation.get("detached_from_process") == pid
         assert evaluation.get("detached_at")
+
+        pref = JsonStore(DATA_DIR / "gma_preferences.json").get(deps["preference"]["id"])
+        assert pref is not None
+        assert pref.get("process_id") in ("", None)
+        assert pref.get("detached_from_process") == pid
+        assert pref.get("detached_at")
+    finally:
+        _cleanup_side_records(pid)
+
+
+def test_replace_icc_resets_flywheel_record(api_client, process_factory, cmyk_icc):
+    proc = process_factory("ICC 替换重置飞轮")
+    pid = proc["id"]
+    JsonStore(DATA_DIR / "flywheels.json").put(
+        pid,
+        {
+            "process_id": pid,
+            "icc_sha256": proc["icc_sha256"],
+            "version": 1,
+            "n_unique": 28,
+            "fitted_at": "2026-01-01T08:00:00",
+        },
+    )
+    try:
+        assert FlywheelStore().get(pid) is not None
+        resp = api_client.put(
+            f"/api/processes/{pid}/icc",
+            params={"filename": "replacement.icc"},
+            content=cmyk_icc,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert FlywheelStore().get(pid) is None
     finally:
         _cleanup_side_records(pid)

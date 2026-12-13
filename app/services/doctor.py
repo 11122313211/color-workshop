@@ -1,8 +1,8 @@
-"""工程环境自诊断引擎（V0.13）。
+"""工程环境自诊断引擎。
 
 用于 API（``GET /api/doctor``）与 CLI（``color-workshop doctor``）共用：
 - Python 版本与平台信息；
-- 核心依赖及版本检查（含 LittleCMS2 版本与 pypdfium2 渲染可用性）；
+- 核心依赖及版本检查（含 LittleCMS2 动态库可用性）；
 - 数据目录读写权限与磁盘可用空间检查（探针文件写后即删，无残留）；
 - 数据完整性只读摘要（复用 ``integrity.build_report``）；
 - 可选外部印前 CLI 探测（ArgyllCMS ``spotread`` / Ghostscript ``gs``），
@@ -107,10 +107,15 @@ def _check_dependencies() -> dict[str, Any]:
             f"核心依赖齐全（{len(versions)} 项），可选依赖缺失：{', '.join(missing_opt)}",
             {"installed": versions, "optional": optional},
         )
+    dep_summary = (
+        f"全部 {len(versions)} 项核心依赖与 {len(optional)} 项可选依赖可用"
+        if optional
+        else f"全部 {len(versions)} 项核心依赖可用"
+    )
     return _make_check(
         "dependencies",
         "pass",
-        f"全部 {len(versions)} 项核心依赖与 {len(optional)} 项可选依赖可用",
+        dep_summary,
         {"installed": versions, "optional": optional},
     )
 

@@ -297,6 +297,15 @@ function formatDuration(ms) {
   return n >= 1000 ? `${(n / 1000).toFixed(2)}s` : `${Math.round(n)}ms`;
 }
 
+const DOCTOR_CHECK_LABELS = {
+  python: "Python 运行时",
+  dependencies: "核心科学依赖",
+  littlecms: "LittleCMS2 引擎",
+  data_dir: "数据目录与磁盘",
+  integrity: "数据完整性",
+  external_tools: "可选外部工具",
+};
+
 function openDoctorModal() {
   const d = state.doctor || {};
   const checks = Array.isArray(d.checks) ? d.checks : [];
@@ -311,11 +320,14 @@ function openDoctorModal() {
         <span class="mono">v${esc(d.version || "0.15.0")}</span>
       </div>
       ${checks
-        .map(
-          (c) => `<div class="issue ${(c.status || "").toUpperCase() === "PASS" ? "issue-ok" : "issue-warn"}">
-            <strong>${esc(c.name)}</strong><span>${esc(c.summary || c.detail || "")}</span>
-          </div>`
-        )
+        .map((c) => {
+          const st = (c.status || "").toUpperCase();
+          const cls = st === "PASS" ? "issue-ok" : st === "FAIL" ? "issue-err" : "issue-warn";
+          const label = c.name || DOCTOR_CHECK_LABELS[c.id] || c.id || "检查项";
+          return `<div class="issue ${cls}">
+            <strong>${esc(label)}</strong><span>${esc(c.summary || "")}</span>
+          </div>`;
+        })
         .join("")}
     </div>
   `;

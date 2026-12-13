@@ -13,7 +13,9 @@ import pytest
 
 from app.services.calibration_history import CalibrationStore
 from app.services.compensation import CompensationStore
-from app.services.evaluations import EvaluationStore
+from app.services.evaluations import EvaluationStore, PairwisePreferenceStore
+from app.services.filedb import JsonStore
+from app.services.flywheel import FlywheelStore
 from app.services.measurements import MeasurementStore
 from app.services.processes import DATA_DIR, PROFILE_DIR
 from app.services.recipe import RecipeStore
@@ -24,9 +26,11 @@ pytestmark = pytest.mark.api
 STORE_FILES = (
     "recipes.json",
     "compensations.json",
+    "flywheels.json",
     "calibrations.json",
     "measurements.json",
     "evaluations.json",
+    "gma_preferences.json",
 )
 
 
@@ -97,6 +101,16 @@ def integrity_seed(api_client, process_factory, cmyk_icc):
     CompensationStore().accumulate(
         orphan_pid, fake["icc_sha256"], [0.01, 0.0, 0.0, 0.0]
     )
+    JsonStore(DATA_DIR / "flywheels.json").put(
+        orphan_pid,
+        {
+            "process_id": orphan_pid,
+            "icc_sha256": fake["icc_sha256"],
+            "version": 1,
+            "n_unique": 28,
+            "fitted_at": "2026-01-01T08:00:00",
+        },
+    )
     calibration = CalibrationStore().save_round(
         orphan_pid,
         fake["icc_sha256"],
@@ -117,6 +131,9 @@ def integrity_seed(api_client, process_factory, cmyk_icc):
     evaluation = EvaluationStore().create_evaluation(
         "book", "V0.11 孤儿评价", orphan_pid
     )
+    preference = PairwisePreferenceStore().add_trial(
+        "cam16_ucs", "sgck", "a", scene_type="general", process_id=orphan_pid
+    )
 
     unused = PROFILE_DIR / f"orphan_{uuid.uuid4().hex[:10]}.icc"
     unused.write_bytes(cmyk_icc)
@@ -129,16 +146,19 @@ def integrity_seed(api_client, process_factory, cmyk_icc):
         "calibration": calibration,
         "session": session,
         "evaluation": evaluation,
+        "preference": preference,
         "unused_icc": unused,
     }
 
     RecipeStore().remove_process(orphan_pid)
     CompensationStore().reset(orphan_pid)
+    FlywheelStore().reset(orphan_pid)
     CalibrationStore().remove_process(orphan_pid)
     if MeasurementStore().get_session(session["id"]):
         MeasurementStore().delete_session(session["id"])
     if EvaluationStore().get(evaluation["id"]):
         EvaluationStore().delete_evaluation(evaluation["id"])
+    PairwisePreferenceStore().delete_trial(preference["id"])
     unused.unlink(missing_ok=True)
     orphaned = DATA_DIR / "orphaned_icc" / unused.name
     orphaned.unlink(missing_ok=True)
@@ -160,6 +180,14 @@ def test_integrity_report_identifies_every_orphan_kind(api_client, integrity_see
         item["process_id"] == integrity_seed["orphan_pid"]
         for item in details["orphan_compensations"]
     )
+    assert any(
+        item["process_id"] == integrity_seed["orphan_pid"]
+        for item in details["orphan_flywheels"]
+    )
+    assert any(
+        item["id"] == integrity_seed["preference"]["id"]
+        for item in details["orphan_gma_preferences"]
+    )
     assert "summary" in report or "counts" in report
 
 
@@ -172,7 +200,9 @@ def test_integrity_dry_run_does_not_write(api_client, integrity_seed):
     assert before == after
     assert preview.get("dry_run") is True
     assert preview["planned"]["deleted"]["recipes"] >= 1
+    assert preview["planned"]["deleted"]["flywheels"] >= 1
     assert preview["planned"]["detached"]["measurement_sessions"] >= 1
+    assert preview["planned"]["detached"]["gma_preferences"] >= 1
     assert preview["planned"]["quarantined"]["icc_files"] >= 1
     assert integrity_seed["recipe"]["id"] in json.dumps(preview, ensure_ascii=False)
 
@@ -185,6 +215,7 @@ def test_integrity_apply_cleans_detaches_and_quarantines_icc(
 
     assert RecipeStore().get(integrity_seed["recipe"]["id"]) is None
     assert CompensationStore().get(integrity_seed["orphan_pid"]) is None
+    assert FlywheelStore().get(integrity_seed["orphan_pid"]) is None
     assert CalibrationStore().list_for_process(integrity_seed["orphan_pid"]) == []
 
     session = MeasurementStore().get_session(integrity_seed["session"]["id"])
@@ -198,6 +229,12 @@ def test_integrity_apply_cleans_detaches_and_quarantines_icc(
     assert evaluation.get("process_id") in ("", None)
     assert evaluation.get("detached_from_process") == integrity_seed["orphan_pid"]
     assert evaluation.get("detached_at")
+
+    pref = JsonStore(DATA_DIR / "gma_preferences.json").get(integrity_seed["preference"]["id"])
+    assert pref is not None
+    assert pref.get("process_id") in ("", None)
+    assert pref.get("detached_from_process") == integrity_seed["orphan_pid"]
+    assert pref.get("detached_at")
 
     unused = integrity_seed["unused_icc"]
     assert not unused.exists()
@@ -216,11 +253,13 @@ def test_integrity_apply_is_idempotent(api_client, integrity_seed):
     assert second["counts"]["deleted"] == {
         "recipes": 0,
         "compensations": 0,
+        "flywheels": 0,
         "calibrations": 0,
     }
     assert second["counts"]["detached"] == {
         "measurement_sessions": 0,
         "evaluations": 0,
+        "gma_preferences": 0,
     }
     assert second["counts"]["quarantined"] == {"icc_files": 0}
     report = _body(api_client.get("/api/integrity/report"))

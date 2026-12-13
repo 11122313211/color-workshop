@@ -3,10 +3,8 @@
 import base64
 import hashlib
 import io
-import json
 import math
 import os
-import struct
 import sys
 from datetime import date as _date
 from pathlib import Path

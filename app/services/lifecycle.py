@@ -1,11 +1,11 @@
-"""工艺生命周期：归档只读、依赖统计与永久清理（V0.11）。
+"""工艺生命周期：归档只读、依赖统计与永久清理。
 
 删除策略为「归档优先」：归档工艺及其证据默认全部保留、只读；只有显式永久
-清理才删除工艺与派生记录，而测量会话、主观评价与签样作为审计证据保留：
+清理才删除工艺与派生记录（配方/补偿/校准/飞轮），而测量会话、主观评价与
+2AFC 偏好记录作为审计与偏好学习证据解绑保留：
 
-- 测量会话 / 评价：解绑（``process_id`` 置空）并写 ``detached_from_process`` /
-  ``detached_at``；
-- 签样：不删除，写 ``orphaned_at`` / ``orphan_reason``。
+- 测量会话 / 主观评价 / 2AFC 偏好：解绑（``process_id`` 置空）并写
+  ``detached_from_process`` / ``detached_at``。
 
 本模块只做编排，不引入 FastAPI，便于 CLI 与测试直接复用。
 """
@@ -22,7 +22,6 @@ from .processes import DATA_DIR
 ARCHIVED_CODE = "PROCESS_ARCHIVED"
 ARCHIVED_MESSAGE = "工艺已归档，只读"
 ARCHIVE_REASON_MANUAL = "manual_archive"
-ORPHAN_REASON_PERMANENT_DELETE = "process_permanently_deleted"
 
 
 class ProcessNotArchivedError(Exception):
@@ -49,7 +48,8 @@ def dependency_report(process_doc: dict) -> dict:
     """返回工艺证据依赖的分状态计数与永久清理 blockers。"""
     from .calibration_history import CalibrationStore
     from .compensation import CompensationStore
-    from .evaluations import EvaluationStore
+    from .evaluations import EvaluationStore, PairwisePreferenceStore
+    from .flywheel import FlywheelStore
     from .measurements import MeasurementStore
     from .recipe import RecipeStore
 
@@ -58,6 +58,7 @@ def dependency_report(process_doc: dict) -> dict:
 
     recipes = RecipeStore().list(pid)
     compensation = CompensationStore().get(pid)
+    flywheel = FlywheelStore().get(pid)
     calibrations = CalibrationStore().list_for_process(pid)
     sessions = MeasurementStore().list_sessions()
     bound_sessions = [s for s in sessions if s.get("process_id") == pid]
@@ -67,6 +68,9 @@ def dependency_report(process_doc: dict) -> dict:
     detached_evaluations = [
         e for e in evaluations if e.get("detached_from_process") == pid
     ]
+    gma_trials = PairwisePreferenceStore().list_trials()
+    bound_gma_trials = [t for t in gma_trials if t.get("process_id") == pid]
+    detached_gma_trials = [t for t in gma_trials if t.get("detached_from_process") == pid]
 
     blockers: list[dict] = []
     if not archived:
@@ -78,9 +82,11 @@ def dependency_report(process_doc: dict) -> dict:
     counts = {
         "recipes": len(recipes),
         "compensation": 1 if compensation else 0,
+        "flywheel": 1 if flywheel else 0,
         "calibrations": len(calibrations),
         "measurement_sessions": len(bound_sessions),
         "evaluations": len(bound_evaluations),
+        "gma_preferences": len(bound_gma_trials),
     }
     return {
         "process_id": pid,
@@ -100,6 +106,14 @@ def dependency_report(process_doc: dict) -> dict:
             "n": int((compensation or {}).get("n", 0) or 0),
             "icc_sha256": (compensation or {}).get("icc_sha256", ""),
             "updated_at": (compensation or {}).get("updated_at", ""),
+        },
+        "flywheel": {
+            "exists": bool(flywheel),
+            "total": 1 if flywheel else 0,
+            "version": int((flywheel or {}).get("version", 0) or 0),
+            "n_unique": int((flywheel or {}).get("n_unique", 0) or 0),
+            "icc_sha256": (flywheel or {}).get("icc_sha256", ""),
+            "fitted_at": (flywheel or {}).get("fitted_at", ""),
         },
         "calibrations": {
             "total": len(calibrations),
@@ -122,6 +136,13 @@ def dependency_report(process_doc: dict) -> dict:
                 "detached": len(detached_evaluations),
             },
         },
+        "gma_preferences": {
+            "total": len(bound_gma_trials),
+            "by_state": {
+                "bound": len(bound_gma_trials),
+                "detached": len(detached_gma_trials),
+            },
+        },
         "counts": counts,
         "blockers": blockers,
         "can_permanent_delete": not blockers,
@@ -131,11 +152,12 @@ def dependency_report(process_doc: dict) -> dict:
 def permanently_delete_process(process_doc: dict) -> dict:
     """永久清理已归档工艺。
 
-    删除工艺 + ICC + 派生记录（配方/补偿/校准/护照）；测量会话与评价解绑保留；
-    签样保留并标记 orphaned。调用方需确保 ``process_doc`` 已归档。
+    删除工艺 + ICC + 派生记录（配方/补偿/飞轮/校准）；测量会话、主观评价与
+    2AFC 偏好记录解绑保留。调用方需确保 ``process_doc`` 已归档。
     """
     from .calibration_history import CalibrationStore
     from .compensation import CompensationStore
+    from .flywheel import FlywheelStore
     from .processes import ProcessStore
     from .recipe import RecipeStore
 
@@ -184,12 +206,29 @@ def permanently_delete_process(process_doc: dict) -> dict:
 
         detached_evaluations = evaluation_store.update(_detach_evaluations)
 
-        # 3) 删除派生记录
+        # 3) 2AFC 偏好记录批量解绑保留（全局/场景偏好学习证据不删）
+        pref_store = JsonStore(DATA_DIR / "gma_preferences.json")
+
+        def _detach_prefs(data: dict) -> int:
+            count = 0
+            for current in data.values():
+                if not isinstance(current, dict) or current.get("process_id") != pid:
+                    continue
+                current["process_id"] = ""
+                current["detached_from_process"] = pid
+                current["detached_at"] = now
+                count += 1
+            return count
+
+        detached_gma_preferences = pref_store.update(_detach_prefs)
+
+        # 4) 删除派生记录
         deleted_recipes = RecipeStore().remove_process(pid)
         deleted_compensation = 1 if CompensationStore().reset(pid) else 0
+        deleted_flywheel = 1 if FlywheelStore().reset(pid) else 0
         deleted_calibrations = CalibrationStore().remove_process(pid)
 
-        # 4) 删除工艺与 ICC
+        # 5) 删除工艺与 ICC
         if not _hard_delete_process(pid):
             raise KeyError(pid)
 
@@ -201,11 +240,13 @@ def permanently_delete_process(process_doc: dict) -> dict:
             "icc": 1 if icc_existed else 0,
             "recipes": deleted_recipes,
             "compensation": deleted_compensation,
+            "flywheel": deleted_flywheel,
             "calibrations": deleted_calibrations,
         },
         "detached": {
             "measurement_sessions": detached_sessions,
             "evaluations": detached_evaluations,
+            "gma_preferences": detached_gma_preferences,
         },
         "detached_at": now,
     }

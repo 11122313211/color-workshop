@@ -13,6 +13,7 @@ from typing import Any
 
 from ..algorithms.core import convert_color
 from .compensation import CompensationStore
+from .flywheel import FlywheelStore
 from .recipe import forward_query, predict_recipe
 
 #: 技术/印后非四色模拟专色（刀模、压痕、烫金、局部光油等，不按四色色域误报）
@@ -89,8 +90,11 @@ def check_spot_colors(
     """检查专色清单是否在目标工艺色域内，计算真实 CIEDE2000（ΔE00）与最优四色分色值。"""
     device_space = str((process_doc.get("icc_meta") or {}).get("device_space", "CMYK")).upper()
     pid = str(process_doc.get("id", ""))
+    flywheel_model = None
     if device_bias is None and pid and process_doc.get("icc_sha256"):
-        device_bias = CompensationStore().bias_for_predict(pid, process_doc["icc_sha256"])
+        flywheel_model = FlywheelStore().load_model(pid, icc_bytes, device_space, process_doc["icc_sha256"])
+        if flywheel_model is None:
+            device_bias = CompensationStore().bias_for_predict(pid, process_doc["icc_sha256"])
 
     items: list[dict] = []
     in_gamut_count = 0
@@ -189,7 +193,7 @@ def check_spot_colors(
                 try:
                     cmyk_vals = [float(v) for v in spec["cmyk"]]
                     if all(math.isfinite(v) for v in cmyk_vals):
-                        fwd = forward_query(icc_bytes, device_space, cmyk_vals)
+                        fwd = forward_query(icc_bytes, device_space, cmyk_vals, flywheel_model=flywheel_model)
                         target_lab = [float(v) for v in fwd["lab"]]
                         source = "device_cmyk"
                 except Exception:  # noqa: BLE001
@@ -255,6 +259,7 @@ def check_spot_colors(
             method="cie2000",
             max_rounds=max_rounds,
             device_bias=device_bias,
+            flywheel_model=flywheel_model,
         )
         de = round(float(pred["delta_e"]), 2)
         if max_delta_e is None or de > max_delta_e:
@@ -308,6 +313,7 @@ def check_spot_colors(
         "process_name": process_doc.get("name", ""),
         "device_space": device_space,
         "icc_sha256": process_doc.get("icc_sha256", ""),
+        "flywheel_applied": flywheel_model is not None,
         "tolerance": float(tolerance),
         "verdict": overall_verdict,
         "summary": {

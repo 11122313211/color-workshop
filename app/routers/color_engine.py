@@ -13,7 +13,6 @@ from pydantic import BaseModel, Field
 from ..algorithms.appearance import (
     WHITE_POINT_XYZ100,
     adapt_xyz_bradford,
-    cam16_ucs_to_xyz,
     cross_media_adapt_xyz,
     lab_d50_to_xyz100,
     list_viewing_presets,

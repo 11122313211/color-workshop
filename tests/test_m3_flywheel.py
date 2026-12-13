@@ -307,6 +307,13 @@ def test_m3_api_endpoints_end_to_end(api_client, process_factory, cmyk_icc):
     assert r_cube.json()["stats"]["flywheel_applied"] is True
     assert r_cube.json()["stats"]["flywheel_version"] == 2
 
+    r_spot = api_client.post(
+        "/api/files/spot-check",
+        json={"process_id": pid, "spots": [{"name": "飞轮专色", "lab": [52.0, 18.0, 22.0]}]},
+    )
+    assert r_spot.status_code == 200
+    assert r_spot.json()["flywheel_applied"] is True
+
     # 5) 2AFC 主观偏好接口
     r_2afc = api_client.post(
         "/api/qc/preferences/2afc",

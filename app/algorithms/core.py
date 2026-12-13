@@ -261,18 +261,6 @@ def profile_to_profile(
 # 色域映射（数学实现：色域包围 + 感知映射）
 # ---------------------------------------------------------------------------
 
-def _sample_gamut_lab(space: str, n: int = 40) -> np.ndarray:
-    """
-    采样指定色彩空间的 RGB 立方体顶点，转换为 Lab，得到色域点集。
-    用于色域包围盒与映射目标。
-    """
-    xs = np.linspace(0, 1, n)
-    r, g, b = np.meshgrid(xs, xs, xs, indexing="ij")
-    rgb = np.stack([r.ravel(), g.ravel(), b.ravel()], axis=1)
-    xyz = _rgb_batch_to_xyz(rgb, space)
-    return colour.XYZ_to_Lab(xyz)
-
-
 def gamut_map_color(
     lab: list[float],
     target_space: str = "srgb",
