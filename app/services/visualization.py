@@ -6,8 +6,8 @@
 from __future__ import annotations
 
 import numpy as np
-import colour
 
+from ..algorithms._deps import get_colour
 from ..algorithms.core import (
     compute_gamut_volume,
     convert_color,
@@ -35,6 +35,7 @@ def cie1931_spectrum() -> list[dict]:
     if _spectrum_cache is not None:
         return [dict(item) for item in _spectrum_cache]
 
+    colour = get_colour()
     cmfs = colour.MSDS_CMFS["CIE 1931 2 Degree Standard Observer"]
     wavelengths = np.arange(380, 701, 1)
     xyz = np.asarray(cmfs[wavelengths], dtype=np.float64)

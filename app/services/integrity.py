@@ -24,9 +24,13 @@ from datetime import datetime
 from pathlib import Path
 
 from .filedb import JsonStore, MAINTENANCE_LOCK
-from .processes import DATA_DIR, PROFILE_DIR, ProcessStore
+from .processes import DATA_DIR, PROFILE_DIR, ProcessStore, get_data_dir, get_profile_dir
 
 ORPHANED_ICC_DIR = DATA_DIR / "orphaned_icc"
+
+
+def _orphaned_icc_dir(data_dir: Path | None = None) -> Path:
+    return get_data_dir(data_dir) / "orphaned_icc"
 
 # 修复动作定义：action 为稳定标识；aliases 兼容按类别/详情键筛选。
 ACTION_SPECS: tuple[dict, ...] = (
@@ -134,34 +138,38 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-def _store(name: str) -> JsonStore:
-    return JsonStore(DATA_DIR / name)
+def _store(name: str, data_dir: Path | None = None) -> JsonStore:
+    return JsonStore(get_data_dir(data_dir) / name)
 
 
 def _issue_item_process(doc: dict, key: str = "process_id") -> str:
     return str(doc.get(key, "") or "")
 
 
-def build_report() -> dict:
+def build_report(data_dir: Path | None = None) -> dict:
     """构建只读完整性报告（不写盘）。"""
-    process_docs = ProcessStore().list(include_archived=True)
+    root = get_data_dir(data_dir)
+    profile_dir = get_profile_dir(root)
+    orphaned_dir = _orphaned_icc_dir(root)
+
+    process_docs = ProcessStore(data_dir=root).list(include_archived=True)
     process_ids = {
         str(doc.get("id", "")) for doc in process_docs if doc.get("id")
     }
     active = [doc for doc in process_docs if not doc.get("archived_at")]
     archived = [doc for doc in process_docs if doc.get("archived_at")]
 
-    recipe_docs = list(_store("recipes.json").all().values())
-    compensation_docs = _store("compensations.json").all()
-    flywheel_docs = _store("flywheels.json").all()
-    calibration_docs = list(_store("calibrations.json").all().values())
+    recipe_docs = list(_store("recipes.json", root).all().values())
+    compensation_docs = _store("compensations.json", root).all()
+    flywheel_docs = _store("flywheels.json", root).all()
+    calibration_docs = list(_store("calibrations.json", root).all().values())
 
     from .evaluations import EvaluationStore, PairwisePreferenceStore
     from .measurements import MeasurementStore
 
-    sessions = MeasurementStore().list_sessions()
-    evaluations = EvaluationStore().list_evaluations()
-    gma_preferences = PairwisePreferenceStore().list_trials()
+    sessions = MeasurementStore(path=root / "measurements.json").list_sessions()
+    evaluations = EvaluationStore(path=root / "evaluations.json").list_evaluations()
+    gma_preferences = PairwisePreferenceStore(path=root / "gma_preferences.json").list_trials()
 
     orphan_recipes = [
         doc for doc in recipe_docs
@@ -209,7 +217,7 @@ def build_report() -> dict:
         icc_file = str(doc.get("icc_file", "") or "")
         if icc_file:
             referenced_icc.add(icc_file)
-        path = PROFILE_DIR / icc_file if icc_file else None
+        path = profile_dir / icc_file if icc_file else None
         if not path or not path.exists():
             missing_icc.append({
                 "process_id": doc.get("id", ""),
@@ -219,8 +227,8 @@ def build_report() -> dict:
             })
 
     unreferenced_icc = []
-    if PROFILE_DIR.exists():
-        for path in sorted(PROFILE_DIR.iterdir(), key=lambda p: p.name.lower()):
+    if profile_dir.exists():
+        for path in sorted(profile_dir.iterdir(), key=lambda p: p.name.lower()):
             if not path.is_file() or path.suffix.lower() not in (".icc", ".icm"):
                 continue
             if path.name in referenced_icc:
@@ -229,7 +237,7 @@ def build_report() -> dict:
                 "filename": path.name,
                 "size": path.stat().st_size,
                 "quarantine_target": str(
-                    ORPHANED_ICC_DIR / path.name
+                    orphaned_dir / path.name
                 ).replace("\\", "/"),
             })
 
@@ -435,32 +443,33 @@ def _selected_specs(filters: list[str]) -> list[dict]:
     return selected
 
 
-def _quarantine_target(filename: str) -> Path:
-    target = ORPHANED_ICC_DIR / filename
+def _quarantine_target(filename: str, orphaned_dir: Path) -> Path:
+    target = orphaned_dir / filename
     if not target.exists():
         return target
     stem = Path(filename).stem
     suffix = Path(filename).suffix
     index = 1
     while True:
-        candidate = ORPHANED_ICC_DIR / f"{stem}.{index}{suffix}"
+        candidate = orphaned_dir / f"{stem}.{index}{suffix}"
         if not candidate.exists():
             return candidate
         index += 1
 
 
-def repair(dry_run: bool = True, actions=None) -> dict:
+def repair(dry_run: bool = True, actions=None, data_dir: Path | None = None) -> dict:
     """审计并按策略修复；``dry_run=True`` 只生成计划，不写盘。"""
+    root = get_data_dir(data_dir)
     filters = _normalize_filters(actions)
     specs = _selected_specs(filters)
     if dry_run:
-        return _repair_impl(dry_run=True, specs=specs)
+        return _repair_impl(dry_run=True, specs=specs, root=root)
     with MAINTENANCE_LOCK:
-        return _repair_impl(dry_run=False, specs=specs)
+        return _repair_impl(dry_run=False, specs=specs, root=root)
 
 
-def _repair_impl(dry_run: bool, specs: list[dict]) -> dict:
-    report = build_report()
+def _repair_impl(dry_run: bool, specs: list[dict], root: Path) -> dict:
+    report = build_report(data_dir=root)
     details = report["details"]
     summary = report["summary"]
 
@@ -516,7 +525,7 @@ def _repair_impl(dry_run: bool, specs: list[dict]) -> dict:
         })
 
     if not dry_run:
-        _apply(details, specs, executed)
+        _apply(details, specs, executed, root)
 
     result = {
         "generated_at": _now(),
@@ -534,7 +543,7 @@ def _repair_impl(dry_run: bool, specs: list[dict]) -> dict:
         },
     }
     if not dry_run:
-        after = build_report()
+        after = build_report(data_dir=root)
         result["after"] = {
             "summary": after["summary"],
             "actions": [
@@ -548,12 +557,14 @@ def _has(specs: list[dict], action: str) -> bool:
     return any(spec["action"] == action for spec in specs)
 
 
-def _apply(details: dict, specs: list[dict], executed: dict) -> None:
+def _apply(details: dict, specs: list[dict], executed: dict, root: Path) -> None:
     selected = {spec["action"] for spec in specs}
     now = _now()
+    profile_dir = get_profile_dir(root)
+    orphaned_dir = _orphaned_icc_dir(root)
 
     if "detach_orphan_measurement_sessions" in selected and details["orphan_measurement_sessions"]:
-        store = _store("measurements.json")
+        store = _store("measurements.json", root)
 
         def _detach_ms(data: dict) -> None:
             for item in details["orphan_measurement_sessions"]:
@@ -570,7 +581,7 @@ def _apply(details: dict, specs: list[dict], executed: dict) -> None:
         store.update(_detach_ms)
 
     if "detach_orphan_evaluations" in selected and details["orphan_evaluations"]:
-        store = _store("evaluations.json")
+        store = _store("evaluations.json", root)
 
         def _detach_ev(data: dict) -> None:
             for item in details["orphan_evaluations"]:
@@ -587,7 +598,7 @@ def _apply(details: dict, specs: list[dict], executed: dict) -> None:
         store.update(_detach_ev)
 
     if "detach_orphan_gma_preferences" in selected and details["orphan_gma_preferences"]:
-        store = _store("gma_preferences.json")
+        store = _store("gma_preferences.json", root)
 
         def _detach_pref(data: dict) -> None:
             for item in details["orphan_gma_preferences"]:
@@ -604,14 +615,14 @@ def _apply(details: dict, specs: list[dict], executed: dict) -> None:
         store.update(_detach_pref)
 
     if "delete_orphan_recipes" in selected and details["orphan_recipes"]:
-        store = _store("recipes.json")
+        store = _store("recipes.json", root)
         keys = [item.get("id", "") for item in details["orphan_recipes"]]
         removed = store.delete_many(keys)
         executed["deleted"]["recipes"] += removed
         executed["skipped"]["items"] += max(0, len(keys) - removed)
 
     if "delete_orphan_compensations" in selected and details["orphan_compensations"]:
-        store = _store("compensations.json")
+        store = _store("compensations.json", root)
         keys = [item.get("process_id", "") for item in details["orphan_compensations"]]
         removed = store.delete_many(keys)
         executed["deleted"]["compensations"] += removed
@@ -620,7 +631,7 @@ def _apply(details: dict, specs: list[dict], executed: dict) -> None:
     if "delete_orphan_flywheels" in selected and details["orphan_flywheels"]:
         from .flywheel import evict_flywheel_cache
 
-        store = _store("flywheels.json")
+        store = _store("flywheels.json", root)
         keys = [item.get("process_id", "") for item in details["orphan_flywheels"]]
         removed = store.delete_many(keys)
         for pid in keys:
@@ -629,7 +640,7 @@ def _apply(details: dict, specs: list[dict], executed: dict) -> None:
         executed["skipped"]["items"] += max(0, len(keys) - removed)
 
     if "delete_orphan_calibrations" in selected and details["orphan_calibrations"]:
-        store = _store("calibrations.json")
+        store = _store("calibrations.json", root)
         keys = [item.get("id", "") for item in details["orphan_calibrations"]]
         removed = store.delete_many(keys)
         executed["deleted"]["calibrations"] += removed
@@ -641,11 +652,11 @@ def _apply(details: dict, specs: list[dict], executed: dict) -> None:
             if not filename:
                 executed["skipped"]["items"] += 1
                 continue
-            source = PROFILE_DIR / filename
+            source = profile_dir / filename
             if not source.exists():
                 executed["skipped"]["items"] += 1
                 continue
-            ORPHANED_ICC_DIR.mkdir(parents=True, exist_ok=True)
-            target = _quarantine_target(filename)
+            orphaned_dir.mkdir(parents=True, exist_ok=True)
+            target = _quarantine_target(filename, orphaned_dir)
             shutil.move(str(source), str(target))
             executed["quarantined"]["icc_files"] += 1

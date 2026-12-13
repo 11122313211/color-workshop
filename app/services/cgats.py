@@ -20,8 +20,9 @@ import math
 import re
 from dataclasses import dataclass, field
 
-import colour
 import numpy as np
+
+from ..algorithms._deps import get_colour
 
 # ---------------------------------------------------------------------------
 # 常量与阈值
@@ -119,7 +120,7 @@ def _to_float(token: str) -> float | None:
 def _cmfs_native(observer: str) -> tuple[np.ndarray, np.ndarray]:
     if observer not in _CMFS_CACHE:
         name = CMFS_2DEG if observer == "2" else CMFS_10DEG
-        cmf = colour.MSDS_CMFS[name]
+        cmf = get_colour().MSDS_CMFS[name]
         _CMFS_CACHE[observer] = (
             np.asarray(cmf.wavelengths, dtype=np.float64),
             np.asarray(cmf.values, dtype=np.float64),
@@ -129,7 +130,7 @@ def _cmfs_native(observer: str) -> tuple[np.ndarray, np.ndarray]:
 
 def _spd_native(illuminant: str) -> tuple[np.ndarray, np.ndarray]:
     if illuminant not in _SPD_CACHE:
-        sd = colour.SDS_ILLUMINANTS[illuminant]
+        sd = get_colour().SDS_ILLUMINANTS[illuminant]
         _SPD_CACHE[illuminant] = (
             np.asarray(sd.wavelengths, dtype=np.float64),
             np.asarray(sd.values, dtype=np.float64),

@@ -38,6 +38,7 @@ def _print_json(data: object) -> None:
 def _cmd_serve(args: argparse.Namespace) -> int:
     if args.data_dir:
         os.environ["COLORFORGE_DATA_DIR"] = str(Path(args.data_dir).expanduser().resolve())
+    os.environ.setdefault("COLORFORGE_LOG_LEVEL", args.log_level.upper())
     import uvicorn
 
     uvicorn.run(
@@ -51,14 +52,15 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 
 def _cmd_launch(args: argparse.Namespace) -> int:
-    from scripts.launch import run_launcher
+    from .launcher import run_launcher
 
     argv: list[str] = [
         "--host", args.host,
-        "--port", str(args.port),
         "--mode", args.mode,
         "--log-level", args.log_level,
     ]
+    if args.port is not None:
+        argv.extend(["--port", str(args.port)])
     if args.data_dir:
         argv.extend(["--data-dir", str(args.data_dir)])
     if args.new_instance:
@@ -85,11 +87,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
-    if args.data_dir:
-        os.environ["COLORFORGE_DATA_DIR"] = str(Path(args.data_dir).expanduser().resolve())
+    target_dir = Path(args.data_dir).expanduser().resolve() if args.data_dir else None
+    if target_dir is not None:
+        os.environ["COLORFORGE_DATA_DIR"] = str(target_dir)
     from .services.integrity import repair
 
-    result = repair(dry_run=not args.apply)
+    result = repair(dry_run=not args.apply, data_dir=target_dir)
     _print_json(result)
     return 0
 
@@ -158,9 +161,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--reload", action="store_true", help="开发热重载模式")
     p_serve.set_defaults(func=_cmd_serve)
 
-    p_launch = sub.add_parser("launch", help="动态空闲端口快启动并拉起应用窗口")
+    p_launch = sub.add_parser("launch", help="优先固定端口快启动并拉起应用窗口（端口占用自动回退空闲口）")
     p_launch.add_argument("--host", default=settings.host)
-    p_launch.add_argument("--port", type=int, default=0)
+    p_launch.add_argument("--port", type=int, default=None, help="监听端口；省略时优先绑定默认端口，0 强制随机端口")
     p_launch.add_argument("--mode", choices=("app", "browser", "none"), default="app")
     p_launch.add_argument("--data-dir", default=None)
     p_launch.add_argument("--log-level", default="warning", choices=("critical", "error", "warning", "info", "debug"))

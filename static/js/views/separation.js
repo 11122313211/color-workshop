@@ -115,7 +115,7 @@ export async function renderSeparationView(stage, leftPanel, ctx) {
       ...Object.entries(rec).map(([ch, v]) => [`通道 ${ch}`, `${Number(v).toFixed(1)}%`]),
       ["总墨量 TAC", `${Number(pt.tac ?? 0).toFixed(1)}%`],
       ["色差 ΔE", String(pt.delta_e ?? "—")],
-      ["漂移灵敏度", `${pt.sensitivity_per_1pct ?? "—"} ΔE/1%`],
+      ["漂移灵敏度", `${pt.sensitivity_per_1pct ?? "—"} ΔE₇₆/1%`],
       ["满足容差", pt.feasible ? "是" : "否"],
       [
         "预测 Lab",
@@ -539,7 +539,7 @@ export async function renderSeparationView(stage, leftPanel, ctx) {
       return;
     }
 
-    const kHeight = getSavedHeight("cw.sep.kH", 300, 220, 520);
+    const kHeight = getSavedHeight("cw.sep.kH", 320, 240, 540);
     const activePt = selectedManifoldIdx >= 0 && lastManifold?.points?.[selectedManifoldIdx]
       ? lastManifold.points[selectedManifoldIdx]
       : null;
@@ -610,7 +610,10 @@ export async function renderSeparationView(stage, leftPanel, ctx) {
               <button class="btn btn-sm" id="man-pick-sens" type="button">选最抗漂移 K</button>
             </div>
           </div>
-          <canvas id="k-manifold-canvas" style="width:100%;height:${kHeight}px;display:block;cursor:crosshair"></canvas>
+          <div class="chart-stage-rel">
+            <canvas id="k-manifold-canvas" style="width:100%;height:${kHeight}px;display:block;cursor:crosshair"></canvas>
+            <div class="chart-hover-tip" id="sep-k-tip" hidden></div>
+          </div>
           <div class="chart-resizer-y" id="sep-k-resizer" title="拖拽调整图表高度（双击恢复默认）"></div>
         </div>
       `
@@ -645,7 +648,7 @@ export async function renderSeparationView(stage, leftPanel, ctx) {
               <span class="pill ${shownTac <= form.tac_limit + 0.5 ? "pill-green" : "pill-red"}">总墨量 TAC ${shownTac.toFixed(1)}%</span>
               ${
                 activePt || cMeta
-                  ? `<span class="pill pill-blue">漂移灵敏度 ${(activePt?.sensitivity_per_1pct ?? cMeta?.sensitivity_per_1pct ?? "—")} ΔE/1%</span>`
+                  ? `<span class="pill pill-blue">漂移灵敏度 ${(activePt?.sensitivity_per_1pct ?? cMeta?.sensitivity_per_1pct ?? "—")} ΔE₇₆/1%</span>`
                   : ""
               }
               ${
@@ -681,25 +684,40 @@ export async function renderSeparationView(stage, leftPanel, ctx) {
 
     bindDisclosures(stage);
 
-    // 绑定 K-流形 Canvas 绘制、调高与交互点击
+    // 绑定 K-流形 Canvas 绘制、调高、实时悬停读数与交互点击
     const canvas = stage.querySelector("#k-manifold-canvas");
+    const kTip = stage.querySelector("#sep-k-tip");
     if (canvas && lastManifold) {
       let hits = [];
+      let hoverIdx = -1;
       const redraw = () => {
         hits = drawKManifoldChart(canvas, lastManifold, {
           selectedIdx: selectedManifoldIdx,
-          tacLimit: form.tac_limit,
+          hoverIdx,
+          tacLimit: lastManifold.tac_limit ?? form.tac_limit,
         });
       };
       redraw();
       disposeChartRedraw = observeRedraw(canvas, redraw);
       bindChartHeightResizer(stage.querySelector("#sep-k-resizer"), canvas, {
         storageKey: "cw.sep.kH",
-        def: 300,
-        min: 220,
-        max: 520,
+        def: 320,
+        min: 240,
+        max: 540,
         onHeightChange: redraw,
       });
+
+      const nearestHit = (clientX) => {
+        const rect = canvas.getBoundingClientRect();
+        const x = clientX - rect.left;
+        let best = -1;
+        let minD = Infinity;
+        hits.forEach((h) => {
+          const d = Math.abs(h.x - x);
+          if (d < minD) { minD = d; best = h.idx; }
+        });
+        return { idx: best, x, rect };
+      };
 
       const selectKIndex = (idx) => {
         if (idx < 0 || !lastManifold.points[idx]) return;
@@ -708,16 +726,40 @@ export async function renderSeparationView(stage, leftPanel, ctx) {
         renderStage();
       };
 
-      canvas.addEventListener("click", (e) => {
-        const rect = canvas.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        let best = -1;
-        let minD = Infinity;
-        hits.forEach((h) => {
-          const d = Math.abs(h.x - x);
-          if (d < minD) { minD = d; best = h.idx; }
+      if (kTip) {
+        canvas.addEventListener("pointermove", (e) => {
+          const { idx, x, rect } = nearestHit(e.clientX);
+          if (idx !== hoverIdx) {
+            hoverIdx = idx;
+            redraw();
+          }
+          const pt = lastManifold.points[idx];
+          if (!pt) {
+            kTip.hidden = true;
+            return;
+          }
+          const r = pt.recipe || {};
+          kTip.innerHTML =
+            `<b>K ${pt.k_pct}%</b> · C${Number(r.C || 0).toFixed(0)} M${Number(r.M || 0).toFixed(0)} Y${Number(r.Y || 0).toFixed(0)} ` +
+            `· TAC ${Number(pt.tac || 0).toFixed(1)}% · ΔE ${Number(pt.delta_e || 0).toFixed(2)} · 灵敏度 ${Number(pt.sensitivity_per_1pct || 0).toFixed(2)}`;
+          kTip.hidden = false;
+          const tw = kTip.offsetWidth || 240;
+          const py = e.clientY - rect.top;
+          kTip.style.left = `${Math.min(Math.max(6, x + 12), Math.max(6, rect.width - tw - 6))}px`;
+          kTip.style.top = `${Math.max(6, py - 34)}px`;
         });
-        selectKIndex(best);
+        canvas.addEventListener("pointerleave", () => {
+          if (hoverIdx !== -1) {
+            hoverIdx = -1;
+            redraw();
+          }
+          kTip.hidden = true;
+        });
+      }
+
+      canvas.addEventListener("click", (e) => {
+        const { idx } = nearestHit(e.clientX);
+        selectKIndex(idx);
       });
 
       stage.querySelector("#man-pick-tac")?.addEventListener("click", () => {

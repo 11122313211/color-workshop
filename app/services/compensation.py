@@ -16,7 +16,7 @@ from datetime import datetime
 import numpy as np
 
 from .filedb import JsonStore
-from .processes import DATA_DIR
+from .processes import get_data_dir
 
 # EMA 学习率与单通道偏置上限（0-1 墨量单位；±0.15 = ±15%）
 ALPHA = 0.35
@@ -30,7 +30,7 @@ class CompensationStore:
     """工艺级补偿模型存储与更新（data/compensations.json）。"""
 
     def __init__(self) -> None:
-        self._store = JsonStore(DATA_DIR / "compensations.json")
+        self._store = JsonStore(lambda: get_data_dir() / "compensations.json")
 
     def get(self, pid: str) -> dict | None:
         return self._store.get(pid)

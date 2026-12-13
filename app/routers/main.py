@@ -135,9 +135,15 @@ router_system = APIRouter(prefix="/api", tags=["system"])
 
 @router_system.get("/health")
 def health():
+    from ..algorithms._deps import is_engine_ready
     from ..version import PRODUCT_NAME, __version__
 
-    return {"status": "ok", "product": PRODUCT_NAME, "version": __version__}
+    return {
+        "status": "ok",
+        "product": PRODUCT_NAME,
+        "version": __version__,
+        "engine_ready": is_engine_ready(),
+    }
 
 
 @router_system.get("/doctor")

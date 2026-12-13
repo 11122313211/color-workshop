@@ -17,7 +17,7 @@ from datetime import datetime
 from .cgats import CgatsParseError, parse_measurement_text
 from .filedb import JsonStore
 from .measurement_qa import grade_session
-from .processes import DATA_DIR
+from .processes import get_data_dir
 
 #: 支持的测量条件（ISO 13655 观测条件类别）
 MEASUREMENT_CONDITIONS = ("M0", "M1", "M2")
@@ -35,7 +35,7 @@ class MeasurementStore:
     """测量会话与记录存储（data/measurements.json）。"""
 
     def __init__(self, path=None) -> None:
-        self._store = JsonStore(path or DATA_DIR / "measurements.json")
+        self._store = JsonStore(path if path is not None else (lambda: get_data_dir() / "measurements.json"))
 
     # -- 会话 -----------------------------------------------------------
 

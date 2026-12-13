@@ -19,7 +19,7 @@ import uuid
 from datetime import datetime
 
 from .filedb import JsonStore
-from .processes import DATA_DIR
+from .processes import get_data_dir
 
 #: 5 级打分制说明（GB/T 34053 精神）
 SCORE_SCALE = {"1": "非常差", "2": "较差", "3": "一般", "4": "较好", "5": "非常好"}
@@ -140,7 +140,7 @@ class EvaluationStore:
     """主观评价存储（data/evaluations.json）。"""
 
     def __init__(self, path=None) -> None:
-        self._store = JsonStore(path or DATA_DIR / "evaluations.json")
+        self._store = JsonStore(path if path is not None else (lambda: get_data_dir() / "evaluations.json"))
 
     def create_evaluation(self, template: str, title: str = "",
                           process_id: str = "") -> dict:
@@ -333,7 +333,7 @@ class PairwisePreferenceStore:
     """2AFC 主观盲评两两对比存储（data/gma_preferences.json）。"""
 
     def __init__(self, path=None) -> None:
-        self._store = JsonStore(path or DATA_DIR / "gma_preferences.json")
+        self._store = JsonStore(path if path is not None else (lambda: get_data_dir() / "gma_preferences.json"))
 
     def add_trial(
         self,

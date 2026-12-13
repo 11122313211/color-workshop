@@ -21,9 +21,9 @@ import io
 from typing import Literal
 
 import numpy as np
-import colour
-import coloraide
 from PIL import Image, ImageCms
+
+from ._deps import get_coloraide, get_colour
 
 # 支持的色彩空间（产品统一标识；CMYK 需绑定工艺 ICC 经 /api/recipes/forward 或 /api/files/convert）
 SUPPORTED_SPACES = {
@@ -49,16 +49,24 @@ _SPACE_TO_COLORAIDE = {
     "xyz": "xyz-d65",
 }
 
-# 直接分派底层色差函数，避免 colour.DELTA_E_METHODS 规范化键碰撞警告（ColourUsageWarning）与调度开销
-_DELTA_E_FUNCS = {
-    "cie2000": colour.difference.delta_E_CIE2000,
-    "cie 2000": colour.difference.delta_E_CIE2000,
-    "cie1976": colour.difference.delta_E_CIE1976,
-    "cie 1976": colour.difference.delta_E_CIE1976,
-    "cie1994": colour.difference.delta_E_CIE1994,
-    "cie 1994": colour.difference.delta_E_CIE1994,
-    "cmc": colour.difference.delta_E_CMC,
-}
+# 延迟构建底层色差函数映射，避免导入期拉起 colour-science / matplotlib，同时保留零警告直派性能
+_DELTA_E_FUNCS: dict[str, object] | None = None
+
+
+def _delta_e_fn(method: str):
+    global _DELTA_E_FUNCS
+    if _DELTA_E_FUNCS is None:
+        diff = get_colour().difference
+        _DELTA_E_FUNCS = {
+            "cie2000": diff.delta_E_CIE2000,
+            "cie 2000": diff.delta_E_CIE2000,
+            "cie1976": diff.delta_E_CIE1976,
+            "cie 1976": diff.delta_E_CIE1976,
+            "cie1994": diff.delta_E_CIE1994,
+            "cie 1994": diff.delta_E_CIE1994,
+            "cmc": diff.delta_E_CMC,
+        }
+    return _DELTA_E_FUNCS.get(str(method).strip().lower(), _DELTA_E_FUNCS["cie2000"])
 
 
 def _to_float_rgb(rgb) -> np.ndarray:
@@ -98,6 +106,7 @@ def convert_color(rgb, from_space: str, to_space: str) -> list[float]:
         raise ValueError("颜色输入必须为 3 个有限数值")
 
     # 经 coloraide 统一转换（内部走 XYZ 中转，含色适应）
+    coloraide = get_coloraide()
     c = coloraide.Color(_SPACE_TO_COLORAIDE[from_space], arr.tolist())
     c = c.convert(_SPACE_TO_COLORAIDE[to_space])
     return [float(v) for v in c.coords()]
@@ -114,11 +123,13 @@ _SPACE_TO_COLOUR_RGB = {
 
 def _rgb_batch_to_xyz(rgb: np.ndarray, space: str) -> np.ndarray:
     """将一批 RGB 值（Nx3，0-1 浮点）转换为 XYZ（D65），全 NumPy 向量化。"""
+    colour = get_colour()
     if space == "srgb":
         return colour.sRGB_to_XYZ(rgb)
     cs_name = _SPACE_TO_COLOUR_RGB.get(space)
     if cs_name is not None:
         return np.asarray(colour.RGB_to_XYZ(rgb, cs_name), dtype=np.float64)
+    coloraide = get_coloraide()
     results = []
     for row in rgb:
         c = coloraide.Color(_SPACE_TO_COLORAIDE[space], list(row))
@@ -147,7 +158,7 @@ def delta_e(
     """
     lab1_arr = np.asarray(lab1, dtype=np.float64)
     lab2_arr = np.asarray(lab2, dtype=np.float64)
-    fn = _DELTA_E_FUNCS.get(str(method).strip().lower(), colour.difference.delta_E_CIE2000)
+    fn = _delta_e_fn(method)
     return float(fn(lab1_arr, lab2_arr))
 
 
@@ -158,7 +169,7 @@ def delta_e_batch(lab1, lab2, method: str = "cie2000") -> np.ndarray:
     """
     lab1_arr = np.asarray(lab1, dtype=np.float64)
     lab2_arr = np.asarray(lab2, dtype=np.float64)
-    fn = _DELTA_E_FUNCS.get(str(method).strip().lower(), colour.difference.delta_E_CIE2000)
+    fn = _delta_e_fn(method)
     return np.asarray(fn(lab1_arr, lab2_arr), dtype=np.float64)
 
 
@@ -246,6 +257,7 @@ def profile_to_profile(
     out = np.zeros_like(arr)
     flat = arr.reshape(-1, 3)
     oflat = out.reshape(-1, 3)
+    coloraide = get_coloraide()
     for i, px in enumerate(flat):
         c = coloraide.Color(_SPACE_TO_COLORAIDE[src_space], list(px))
         c = c.convert(_SPACE_TO_COLORAIDE[dst_space])
@@ -275,6 +287,7 @@ def gamut_map_color(
       - relative_colorimetric / absolute_colorimetric：直接裁剪到色域边界
     映射后转回 Lab 返回。
     """
+    colour = get_colour()
     lab_arr = np.asarray(lab, dtype=np.float64)
     xyz = colour.Lab_to_XYZ(lab_arr)
     # XYZ -> 目标空间 RGB
@@ -314,11 +327,13 @@ def gamut_map_color(
 
 def _xyz_batch_to_rgb(xyz: np.ndarray, space: str) -> np.ndarray:
     """将一批 XYZ 值（Nx3）转换为目标空间 RGB（0-1），全 NumPy 向量化。"""
+    colour = get_colour()
     if space == "srgb":
         return colour.XYZ_to_sRGB(xyz)
     cs_name = _SPACE_TO_COLOUR_RGB.get(space)
     if cs_name is not None:
         return np.asarray(colour.XYZ_to_RGB(xyz, cs_name), dtype=np.float64)
+    coloraide = get_coloraide()
     results = []
     for row in xyz:
         c = coloraide.Color("xyz-d65", list(row))
@@ -419,7 +434,7 @@ def compute_gamut_volume(space: str) -> float:
         raise ValueError(f"不支持的色域计算空间: {space}")
     rgb_verts, tris = _rgb_cube_surface_mesh(n=21)
     xyz = _rgb_batch_to_xyz(rgb_verts, space)
-    lab = np.asarray(colour.XYZ_to_Lab(xyz), dtype=np.float64)
+    lab = np.asarray(get_colour().XYZ_to_Lab(xyz), dtype=np.float64)
     return _signed_mesh_volume(lab, tris)
 
 

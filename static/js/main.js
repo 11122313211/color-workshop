@@ -7,15 +7,36 @@ import { navigate, register, startRouter } from "./router.js";
 import {
   bootstrapState,
   getActiveProcess,
+  refreshDoctor,
   setActiveProcess,
   setDstViewing,
   state,
   subscribe,
 } from "./state.js";
-import { renderBridgeView } from "./views/bridge.js";
-import { renderFlywheelView } from "./views/flywheel.js";
-import { renderLabView } from "./views/lab.js";
-import { renderSeparationView } from "./views/separation.js";
+
+function lazyView(loader, exportName) {
+  let promise = null;
+  return async (stage, leftPanel, params) => {
+    if (!promise) promise = loader().then((mod) => mod[exportName]);
+    const fn = await promise;
+    return fn(stage, leftPanel, params);
+  };
+}
+
+function readStorage(key, fallback = "") {
+  try {
+    const val = localStorage.getItem(key);
+    return val != null ? val : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch (_) {}
+}
 
 const LEFT_DEFAULT = 264;
 const LEFT_MIN = 220;
@@ -47,14 +68,14 @@ function clamp(v, lo, hi) {
 }
 
 function initTheme() {
-  const saved = localStorage.getItem("theme");
+  const saved = readStorage("theme", "");
   const preferDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
   applyTheme(saved || (preferDark ? "dark" : "light"));
 
   document.querySelectorAll("[data-theme-toggle]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-      localStorage.setItem("theme", next);
+      writeStorage("theme", next);
       applyTheme(next);
     });
   });
@@ -75,18 +96,18 @@ function initPanelWidths() {
     if (side === "left") {
       const w = Math.round(clamp(value, LEFT_MIN, LEFT_MAX));
       root.style.setProperty("--left-w", `${w}px`);
-      if (persist) localStorage.setItem("cw.leftW", String(w));
+      if (persist) writeStorage("cw.leftW", String(w));
       return w;
     }
     const w = Math.round(clamp(value, RIGHT_MIN, RIGHT_MAX));
     root.style.setProperty("--right-w", `${w}px`);
-    if (persist) localStorage.setItem("cw.rightW", String(w));
+    if (persist) writeStorage("cw.rightW", String(w));
     return w;
   }
 
-  const savedLeft = Number(localStorage.getItem("cw.leftW"));
+  const savedLeft = Number(readStorage("cw.leftW", ""));
   if (Number.isFinite(savedLeft) && savedLeft >= LEFT_MIN) setWidth("left", savedLeft, false);
-  const savedRight = Number(localStorage.getItem("cw.rightW"));
+  const savedRight = Number(readStorage("cw.rightW", ""));
   if (Number.isFinite(savedRight) && savedRight >= RIGHT_MIN) setWidth("right", savedRight, false);
 
   let resizeRaf = 0;
@@ -306,7 +327,10 @@ const DOCTOR_CHECK_LABELS = {
   external_tools: "可选外部工具",
 };
 
-function openDoctorModal() {
+async function openDoctorModal() {
+  if (!state.doctor) {
+    await refreshDoctor();
+  }
   const d = state.doctor || {};
   const checks = Array.isArray(d.checks) ? d.checks : [];
   const html = `
@@ -592,10 +616,55 @@ function bindGlobalDragGuard() {
   });
 }
 
-register("#/bridge", renderBridgeView);
-register("#/separation", renderSeparationView);
-register("#/flywheel", renderFlywheelView);
-register("#/lab", renderLabView);
+function createSplashController() {
+  window.__cwBootTakenOver = true;
+  const el = document.getElementById("cw-splash");
+  const statusEl = document.getElementById("cw-splash-status");
+  const barEl = document.getElementById("cw-splash-bar");
+  const trackEl = document.getElementById("cw-splash-track");
+  const errBox = document.getElementById("cw-splash-error");
+  const errMsgEl = document.getElementById("cw-splash-err-msg");
+  const retryBtn = document.getElementById("cw-splash-retry");
+  const offlineBtn = document.getElementById("cw-splash-offline");
+
+  return {
+    setStage(text, pct) {
+      if (!el) return;
+      el.classList.remove("is-error");
+      if (errBox) errBox.hidden = true;
+      if (trackEl) trackEl.hidden = false;
+      if (statusEl && text) statusEl.textContent = text;
+      if (barEl && Number.isFinite(pct)) barEl.style.width = `${clamp(pct, 6, 100)}%`;
+    },
+    showError(message, { onRetry, onOffline }) {
+      if (!el) return;
+      el.classList.add("is-error");
+      if (trackEl) trackEl.hidden = true;
+      if (statusEl) statusEl.textContent = "后端服务未连接";
+      if (errMsgEl) errMsgEl.textContent = message || "无法连接本地服务，请确认后端已启动。";
+      if (errBox) errBox.hidden = false;
+      if (retryBtn) retryBtn.onclick = () => onRetry?.();
+      if (offlineBtn) offlineBtn.onclick = () => onOffline?.();
+    },
+    dismiss() {
+      if (!el || el.classList.contains("is-done")) return;
+      if (barEl) barEl.style.width = "100%";
+      if (statusEl) statusEl.textContent = "已就绪";
+      el.classList.add("is-done");
+      const cleanup = () => {
+        el.remove();
+        document.getElementById("cw-splash-style")?.remove();
+      };
+      el.addEventListener("transitionend", cleanup, { once: true });
+      setTimeout(cleanup, 320);
+    },
+  };
+}
+
+register("#/bridge", lazyView(() => import("./views/bridge.js"), "renderBridgeView"));
+register("#/separation", lazyView(() => import("./views/separation.js"), "renderSeparationView"));
+register("#/flywheel", lazyView(() => import("./views/flywheel.js"), "renderFlywheelView"));
+register("#/lab", lazyView(() => import("./views/lab.js"), "renderLabView"));
 
 initTheme();
 injectIcons();
@@ -613,6 +682,7 @@ subscribe((topic) => {
     topic === "process" ||
     topic === "flywheel" ||
     topic === "displays" ||
+    topic === "doctor" ||
     topic === "bootstrap" ||
     topic === "lastRun" ||
     topic === "all"
@@ -621,8 +691,36 @@ subscribe((topic) => {
   }
 });
 
-bootstrapState().then(() => {
-  syncHeaderControls();
-  syncStatusBar();
-  startRouter();
-});
+const splash = createSplashController();
+
+async function bootApp() {
+  const res = await bootstrapState({
+    onStage: (text, pct) => splash.setStage(text, pct),
+  });
+  if (!res.ok) {
+    splash.showError(res.error?.message || "无法连接本地后端服务，请检查启动终端。", {
+      onRetry: () => {
+        splash.setStage("正在重新连接本地色彩引擎…", 24);
+        bootApp();
+      },
+      onOffline: async () => {
+        syncHeaderControls();
+        syncStatusBar();
+        try {
+          await startRouter();
+        } finally {
+          splash.dismiss();
+        }
+      },
+    });
+    return;
+  }
+
+  try {
+    await startRouter();
+  } finally {
+    splash.dismiss();
+  }
+}
+
+bootApp();

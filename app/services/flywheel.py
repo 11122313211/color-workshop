@@ -29,14 +29,14 @@ from datetime import datetime
 from typing import Any, Callable, Final, Literal
 
 import numpy as np
-from scipy.interpolate import PchipInterpolator
 
+from ..algorithms._deps import get_pchip
 from ..algorithms.core import delta_e, delta_e_batch
 from .cgats import parse_measurement_text
 from .filedb import JsonStore
 from .icc.eval import ICC_D50_XYZ, lab_to_xyz_d50, xyz_to_lab_d50
 from .measurement_qa import effective_lab
-from .processes import DATA_DIR, SPACE_CHANNELS
+from .processes import SPACE_CHANNELS, get_data_dir
 from .testform import CAL_INDEX_MAP, CAL_PATCHES
 
 __all__ = [
@@ -272,7 +272,7 @@ def _fit_1d_curves(
         # 防止 PAVA 产生零斜率端点破坏边界
         es_arr[0] = 0.0
         # 验证 1D 曲线确实降低该通道梯尺的预测色差，否则不启用
-        pchip = PchipInterpolator(xs_arr, es_arr)
+        pchip = get_pchip()(xs_arr, es_arr)
         ramp_x = x_dev[idx].copy()
         before_labs = scca_forward(ramp_x)
         after_x = ramp_x.copy()
@@ -311,20 +311,37 @@ def _apply_1d_curves_x(x_dev: np.ndarray, curves_doc: dict[str, Any]) -> np.ndar
         ch = int(cinfo["channel"])
         kx = np.asarray(cinfo["knots_x"], dtype=np.float64)
         ky = np.asarray(cinfo["knots_y"], dtype=np.float64)
-        pchip = PchipInterpolator(kx, ky)
+        pchip = get_pchip()(kx, ky)
         out[:, ch] = np.clip(pchip(np.clip(out[:, ch], 0.0, 1.0)), 0.0, 1.0)
     return out
+
+
+def _loocv_mean_de00(y_lab: np.ndarray | None, loo_err: np.ndarray) -> float | None:
+    if y_lab is None or len(y_lab) == 0:
+        return None
+    y_hat = y_lab - loo_err
+    y_hat[:, 0] = np.clip(y_hat[:, 0], 0.0, 100.0)
+    y_hat[:, 1:] = np.clip(y_hat[:, 1:], -128.0, 128.0)
+    return round(float(np.mean(delta_e_batch(y_hat, y_lab, "cie2000"))), 3)
 
 
 def _fit_gpr_residual(
     x_dev: np.ndarray,
     residuals: np.ndarray,
+    *,
+    y_lab: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Layer 3a：Matérn-3/2 高斯过程回归（解析 LOOCV 自动选参 + 闭合后验方差）。"""
     n = len(x_dev)
     zero_mse = float(np.mean(residuals * residuals)) if n else 0.0
     if n < 5 or zero_mse < 1e-6:
-        return {"enabled": False, "mode": "gpr", "reason": "样本不足或残差已近零", "loocv_rmse": math.sqrt(zero_mse)}
+        return {
+            "enabled": False,
+            "mode": "gpr",
+            "reason": "样本不足或残差已近零",
+            "loocv_rmse": math.sqrt(zero_mse),
+            "loocv_mean_de00": _loocv_mean_de00(y_lab, residuals),
+        }
 
     dist = _pairwise_dist(x_dev, x_dev)
     eye = np.eye(n, dtype=np.float64)
@@ -351,6 +368,7 @@ def _fit_gpr_residual(
                     "nu": nu,
                     "alpha": alpha,
                     "L": L,
+                    "loo_err": loo_err,
                     "loocv_mse": loo_mse,
                 }
 
@@ -360,6 +378,7 @@ def _fit_gpr_residual(
             "mode": "gpr",
             "reason": "LOOCV 未优于纯物理先验（自动防过拟合回退）",
             "loocv_rmse": round(math.sqrt(zero_mse), 4),
+            "loocv_mean_de00": _loocv_mean_de00(y_lab, residuals),
         }
 
     # 按通道估计信号方差 σ_f²（最大似然闭式解：R_c^T A^{-1} R_c / N）
@@ -373,6 +392,7 @@ def _fit_gpr_residual(
         "noise_ratio": float(best["nu"]),
         "sigma_f2": [float(v) for v in sf2_per_ch],
         "loocv_rmse": round(math.sqrt(best["loocv_mse"]), 4),
+        "loocv_mean_de00": _loocv_mean_de00(y_lab, best["loo_err"]),
         "zero_rmse": round(math.sqrt(zero_mse), 4),
         "x_train": x_dev.tolist(),
         "alpha": alpha.tolist(),
@@ -382,12 +402,20 @@ def _fit_gpr_residual(
 def _fit_tps_residual(
     x_dev: np.ndarray,
     residuals: np.ndarray,
+    *,
+    y_lab: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Layer 3b：正则化多二次薄板样条 RBF + 仿射趋势（Rippa 1999 解析 LOOCV 选参）。"""
     n, d = x_dev.shape
     zero_mse = float(np.mean(residuals * residuals)) if n else 0.0
     if n < d + 3 or zero_mse < 1e-6:
-        return {"enabled": False, "mode": "tps", "reason": "样本不足或残差已近零", "loocv_rmse": math.sqrt(zero_mse)}
+        return {
+            "enabled": False,
+            "mode": "tps",
+            "reason": "样本不足或残差已近零",
+            "loocv_rmse": math.sqrt(zero_mse),
+            "loocv_mean_de00": _loocv_mean_de00(y_lab, residuals),
+        }
 
     dist = _pairwise_dist(x_dev, x_dev)
     P = np.hstack([np.ones((n, 1), dtype=np.float64), x_dev])  # (n, d+1)
@@ -420,6 +448,7 @@ def _fit_tps_residual(
                     "lam": lam,
                     "w": w,
                     "c_poly": c_poly,
+                    "loo_err": loo_err,
                     "loocv_mse": loo_mse,
                 }
 
@@ -429,6 +458,7 @@ def _fit_tps_residual(
             "mode": "tps",
             "reason": "LOOCV 未优于纯物理先验（自动防过拟合回退）",
             "loocv_rmse": round(math.sqrt(zero_mse), 4),
+            "loocv_mean_de00": _loocv_mean_de00(y_lab, residuals),
         }
 
     return {
@@ -437,6 +467,7 @@ def _fit_tps_residual(
         "shape_c": float(best["shape_c"]),
         "lambda": float(best["lam"]),
         "loocv_rmse": round(math.sqrt(best["loocv_mse"]), 4),
+        "loocv_mean_de00": _loocv_mean_de00(y_lab, best["loo_err"]),
         "zero_rmse": round(math.sqrt(zero_mse), 4),
         "x_train": x_dev.tolist(),
         "weights": best["w"].tolist(),
@@ -466,13 +497,14 @@ class CalibrationModel:
         self.residual = doc.get("residual") or {}
 
         # 预构建 1D PCHIP 插值器避免热路径重复构造
-        self._pchips: dict[int, PchipInterpolator] = {}
+        self._pchips: dict[int, Any] = {}
         if self.curves.get("enabled"):
+            pchip_cls = get_pchip()
             for cinfo in self.curves.get("channels") or []:
                 if cinfo.get("enabled"):
                     kx = np.asarray(cinfo["knots_x"], dtype=np.float64)
                     ky = np.asarray(cinfo["knots_y"], dtype=np.float64)
-                    self._pchips[int(cinfo["channel"])] = PchipInterpolator(kx, ky)
+                    self._pchips[int(cinfo["channel"])] = pchip_cls(kx, ky)
 
         # 预构建 Layer 3 核缓存与 Cholesky 因子（供快速推理与后验不确定度查询）
         self._x_train: np.ndarray | None = None
@@ -634,11 +666,11 @@ def fit_flywheel_model(
     # Layer 3: 4D 非线性残差场
     residuals = y_lab - l2_labs
     if mode == "gpr":
-        res_doc = _fit_gpr_residual(x_dev, residuals)
+        res_doc = _fit_gpr_residual(x_dev, residuals, y_lab=y_lab)
     elif mode == "tps":
-        res_doc = _fit_tps_residual(x_dev, residuals)
+        res_doc = _fit_tps_residual(x_dev, residuals, y_lab=y_lab)
     else:
-        res_doc = {"enabled": False, "mode": "none"}
+        res_doc = {"enabled": False, "mode": "none", "loocv_mean_de00": round(float(np.mean(de2_arr)), 3)}
 
     fp_raw = f"{len(x_dev)}:{mode}:{float(np.sum(x_dev)):.4f}:{float(np.sum(y_lab)):.4f}"
     fingerprint = hashlib.sha256(fp_raw.encode("ascii")).hexdigest()[:12]
@@ -666,10 +698,13 @@ def fit_flywheel_model(
         "pure_icc_mean_de00": round(float(np.mean(de0_arr)), 3),
         "pure_icc_p95_de00": round(float(np.percentile(de0_arr, 95)), 3),
         "after_scca_mean_de00": round(float(np.mean(de1_arr)), 3),
+        "after_scca_p95_de00": round(float(np.percentile(de1_arr, 95)), 3),
         "after_1d_mean_de00": round(float(np.mean(de2_arr)), 3),
+        "after_1d_p95_de00": round(float(np.percentile(de2_arr, 95)), 3),
         "after_flywheel_mean_de00": round(float(np.mean(de3_arr)), 3),
         "after_flywheel_p95_de00": round(float(np.percentile(de3_arr, 95)), 3),
         "residual_loocv_rmse": res_doc.get("loocv_rmse"),
+        "residual_loocv_mean_de00": res_doc.get("loocv_mean_de00"),
         "layers_active": {
             "scca": bool(scca.get("enabled")),
             "curves_1d": bool(curves_1d.get("enabled")),
@@ -896,7 +931,7 @@ class FlywheelStore:
     """工艺级三层增量校准飞轮持久化存储（data/flywheels.json，key=process_id）。"""
 
     def __init__(self, path=None) -> None:
-        self._store = JsonStore(path or DATA_DIR / "flywheels.json")
+        self._store = JsonStore(path if path is not None else (lambda: get_data_dir() / "flywheels.json"))
 
     def get(self, process_id: str) -> dict[str, Any] | None:
         return self._store.get(process_id)
@@ -959,6 +994,7 @@ class FlywheelStore:
             "pure_icc_mean_de00": model.doc["metrics"]["pure_icc_mean_de00"],
             "after_flywheel_mean_de00": model.doc["metrics"]["after_flywheel_mean_de00"],
             "residual_loocv_rmse": model.doc["metrics"]["residual_loocv_rmse"],
+            "residual_loocv_mean_de00": model.doc["metrics"].get("residual_loocv_mean_de00"),
             "fitted_at": model.doc["fitted_at"],
         })
 

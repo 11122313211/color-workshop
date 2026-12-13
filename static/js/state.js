@@ -4,16 +4,33 @@ import { apiGet, apiPost } from "./api.js";
 
 const listeners = new Set();
 
+function readStorage(key, fallback = "") {
+  try {
+    const val = localStorage.getItem(key);
+    return val != null && val !== "" ? val : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch (_) {
+    /* 浏览器隐私/受限上下文静默降级 */
+  }
+}
+
 export const state = {
   processes: [],
-  activeProcessId: localStorage.getItem("cw.activeProcessId") || "",
+  activeProcessId: readStorage("cw.activeProcessId", ""),
   flywheelStatus: null,
-  dstViewing: localStorage.getItem("cw.dstViewing") || "print_booth_d50",
-  srcViewing: localStorage.getItem("cw.srcViewing") || "display_srgb_d65",
+  dstViewing: readStorage("cw.dstViewing", "print_booth_d50"),
+  srcViewing: readStorage("cw.srcViewing", "display_srgb_d65"),
   displays: [],
   activeDisplayStatus: null,
-  capabilities: null,
   doctor: null,
+  health: null,
   lastRun: null,
   selection: null,
   /** 焦点色探针：{ label, lab: [L,a,b], appearance: {...} } */
@@ -77,7 +94,7 @@ export function getActiveProcess() {
   );
 }
 
-export async function refreshProcesses({ keepSelection = true } = {}) {
+export async function refreshProcesses({ keepSelection = true, throwOnError = false, silent = false } = {}) {
   try {
     const list = await apiGet("/api/processes?include_archived=true");
     state.processes = Array.isArray(list) ? list : [];
@@ -87,28 +104,29 @@ export async function refreshProcesses({ keepSelection = true } = {}) {
     if (!cur) {
       const firstActive = state.processes.find((p) => !p.is_archived) || state.processes[0];
       state.activeProcessId = firstActive ? firstActive.id : "";
-      if (state.activeProcessId) localStorage.setItem("cw.activeProcessId", state.activeProcessId);
+      if (state.activeProcessId) writeStorage("cw.activeProcessId", state.activeProcessId);
     }
-  } catch (_) {
+  } catch (err) {
     state.processes = [];
+    if (throwOnError) throw err;
   }
-  await refreshFlywheelStatus();
-  emit("process");
+  await refreshFlywheelStatus({ silent });
+  if (!silent) emit("process");
 }
 
 export async function setActiveProcess(pid) {
   if (state.activeProcessId === pid) return;
   state.activeProcessId = pid || "";
-  if (pid) localStorage.setItem("cw.activeProcessId", pid);
+  if (pid) writeStorage("cw.activeProcessId", pid);
   await refreshFlywheelStatus();
   emit("process");
 }
 
-export async function refreshFlywheelStatus() {
+export async function refreshFlywheelStatus({ silent = false } = {}) {
   const proc = getActiveProcess();
   if (!proc) {
     state.flywheelStatus = null;
-    emit("flywheel");
+    if (!silent) emit("flywheel");
     return null;
   }
   try {
@@ -116,7 +134,7 @@ export async function refreshFlywheelStatus() {
   } catch (_) {
     state.flywheelStatus = null;
   }
-  emit("flywheel");
+  if (!silent) emit("flywheel");
   return state.flywheelStatus;
 }
 
@@ -135,9 +153,19 @@ export async function refreshDisplays() {
   emit("displays");
 }
 
+export async function refreshDoctor() {
+  try {
+    state.doctor = await apiGet("/api/doctor");
+  } catch (_) {
+    state.doctor = null;
+  }
+  emit("doctor");
+  return state.doctor;
+}
+
 export async function setDstViewing(vc) {
   state.dstViewing = vc || "print_booth_d50";
-  localStorage.setItem("cw.dstViewing", state.dstViewing);
+  writeStorage("cw.dstViewing", state.dstViewing);
   await updateProbeLab(state.probe.lab, state.probe.label);
   emit("viewing");
 }
@@ -188,17 +216,33 @@ export async function updateProbeRgb(rgb01, rgbSpace = "srgb", label = "") {
   }
 }
 
-export async function bootstrapState() {
-  await Promise.all([
-    refreshProcesses(),
-    refreshDisplays(),
-    apiGet("/api/engine/viewing-conditions")
-      .then((c) => { state.capabilities = c; })
-      .catch(() => {}),
-    apiGet("/api/doctor")
-      .then((d) => { state.doctor = d; })
-      .catch(() => {}),
-  ]);
+export async function bootstrapState({ onStage } = {}) {
+  const report = (text, pct) => {
+    if (typeof onStage === "function") {
+      try { onStage(text, pct); } catch (_) {}
+    }
+  };
+
+  report("连接本地色彩引擎…", 30);
+  try {
+    const health = await apiGet("/api/health");
+    state.health = health || null;
+    if (health && health.engine_ready === false) {
+      report("正在预热色彩科学引擎…", 52);
+    } else {
+      report("载入工艺库与观察条件…", 58);
+    }
+    await refreshProcesses({ throwOnError: true, silent: true });
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err : new Error("无法连接后端服务") };
+  }
+
+  // 非关键首屏数据后台异步水合（不阻塞路由首绘与交互）
+  refreshDisplays();
+  refreshDoctor();
   updateProbeLab(state.probe.lab, state.probe.label);
+
+  report("初始化工作台…", 85);
   emit("bootstrap");
+  return { ok: true, error: null };
 }

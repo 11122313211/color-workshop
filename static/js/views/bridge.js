@@ -669,7 +669,7 @@ export async function renderBridgeView(stage, leftPanel, ctx) {
       tagsHtml = `<span class="compare-tag right">跨媒介软打样（CAM16-UCS）</span>`;
     } else {
       canvasHtml = `<div class="compare-wrap" id="br-compare-wrap"><img src="${oogUri}" alt="色域越界热图" draggable="false">${crosshairHtml}</div>`;
-      tagsHtml = `<span class="compare-tag right">OOG 越界热图（ΔE_UCS &gt; ${gw?.threshold_de_ucs ?? 3}）</span>`;
+      tagsHtml = `<span class="compare-tag right"><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:#ff2d82;margin-right:5px;vertical-align:middle"></i>OOG 越界掩膜（洋红 = ΔE_UCS &gt; ${gw?.threshold_de_ucs ?? 3}）</span>`;
     }
 
     const gmaMethods = lastGmaCompare ? Object.values(lastGmaCompare.methods || {}) : [];
@@ -902,9 +902,6 @@ export async function renderBridgeView(stage, leftPanel, ctx) {
   renderLeftActions();
   renderLeft();
   renderStage();
-  if (getActiveProcess()) {
-    await Promise.all([runSoftproof(), runGmaCompare()]);
-  }
 
   const unsub = subscribe((topic) => {
     if (!ctx.isActive()) return;
@@ -913,6 +910,12 @@ export async function renderBridgeView(stage, leftPanel, ctx) {
       runGmaCompare();
     }
   });
+
+  if (getActiveProcess()) {
+    // 非阻塞触发首次软打样与 4-GMA 对比，确保工作区外壳立即就绪且启动屏不被重算拖慢
+    Promise.all([runSoftproof(), runGmaCompare()]);
+  }
+
   return () => {
     unsub();
     if (stageRo) stageRo.disconnect();

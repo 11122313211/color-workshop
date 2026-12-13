@@ -36,7 +36,7 @@ from .cgats import CgatsParseError, parse_measurement_text
 from .devicelink import SUPPORTED_CUBE_SIZES, format_cube_lut
 from .filedb import JsonStore
 from .flywheel import _fit_gpr_residual, _matern32, _pairwise_dist
-from .processes import DATA_DIR
+from .processes import DATA_DIR, get_data_dir
 
 #: 目标白点允许值
 WHITE_POINTS = ("D50", "D55", "D65")
@@ -56,8 +56,12 @@ STATUS_LABELS = {
     "missing": "显示器档案不存在",
 }
 
-#: 屏幕测量文件落盘目录（原始 CGATS/TSV，供原样导出）
+#: 屏幕测量文件落盘目录（兼容常量；运行期通过 get_measurement_dir() 动态解析）
 MEASUREMENT_DIR = DATA_DIR / "display_measurements"
+
+
+def get_measurement_dir(data_dir: Path | None = None) -> Path:
+    return get_data_dir(data_dir) / "display_measurements"
 
 
 def _meta_float(meta: dict, keys: tuple[str, ...]) -> float | None:
@@ -246,7 +250,7 @@ class DisplayStore:
     """显示器档案存储（data/displays.json）。"""
 
     def __init__(self, path=None) -> None:
-        self._store = JsonStore(path or DATA_DIR / "displays.json")
+        self._store = JsonStore(path if path is not None else (lambda: get_data_dir() / "displays.json"))
 
     def create(self, payload: dict) -> dict:
         name = str(payload.get("name") or "").strip()
@@ -361,7 +365,7 @@ class DisplayStore:
 
         deleted, stored = self._store.update(_del)
         if stored:
-            (MEASUREMENT_DIR / stored).unlink(missing_ok=True)
+            (get_measurement_dir() / stored).unlink(missing_ok=True)
         return deleted
 
     def attach_measurement(self, display_id: str, raw: bytes, filename: str = "",
@@ -406,9 +410,10 @@ class DisplayStore:
         if absolute is not None and not math.isfinite(float(absolute)):
             absolute = None
 
-        MEASUREMENT_DIR.mkdir(parents=True, exist_ok=True)
+        mdir = get_measurement_dir()
+        mdir.mkdir(parents=True, exist_ok=True)
         stored = f"{display_id}-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}.txt"
-        (MEASUREMENT_DIR / stored).write_bytes(raw)
+        (mdir / stored).write_bytes(raw)
         previous_holder = [""]
 
         def _attach(doc):
@@ -444,10 +449,10 @@ class DisplayStore:
         try:
             updated = self._store.mutate_key(display_id, _attach)
         except Exception:
-            (MEASUREMENT_DIR / stored).unlink(missing_ok=True)
+            (mdir / stored).unlink(missing_ok=True)
             raise
         if previous_holder[0] and previous_holder[0] != stored:
-            (MEASUREMENT_DIR / previous_holder[0]).unlink(missing_ok=True)
+            (mdir / previous_holder[0]).unlink(missing_ok=True)
         return updated
 
     def measurement_export(self, display_id: str) -> tuple[bytes, str, str]:
@@ -459,7 +464,7 @@ class DisplayStore:
         stored = Path(measurement.get("stored_file") or "").name
         if not stored:
             raise KeyError("尚未导入屏幕测量文件")
-        path = MEASUREMENT_DIR / stored
+        path = get_measurement_dir() / stored
         if not path.exists():
             raise KeyError("屏幕测量文件已丢失，请重新导入")
         return path.read_bytes(), measurement.get("filename") or stored, measurement.get("sha256", "")

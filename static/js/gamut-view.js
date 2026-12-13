@@ -56,9 +56,11 @@ export const STANDARD_GAMUTS = [
 
 /* ---------- canvas2d 渲染器（2D + 斜投影伪 3D） ---------- */
 
-// 归一化 Lab → 三维坐标：a,b ∈ [-128,128] → [0,1]；L ∈ [0,100] → z ∈ [0,1]
+// 严格等距右手欧氏 Lab → 三维坐标：1 ΔL* === 1 Δa* === 1 Δb*，以中性灰 (50, 0, 0) 为原点
+// 与 gamut-three.js 共享同一右手系：+a* → +X，+L* → +Y，+b* → -Z，满足 (+a*) × (+b*) = +L*
+const LAB_SCALE = 1 / 128;
 function normalizeLab(lab) {
-  return [(lab[1] + 128) / 256, (lab[2] + 128) / 256, lab[0] / 100];
+  return [lab[1] * LAB_SCALE, (lab[0] - 50) * LAB_SCALE, -lab[2] * LAB_SCALE];
 }
 
 /** 斜投影基向量（设计规格 §4.3）：theta 方位角 / phi 倾角（度） */
@@ -140,7 +142,7 @@ function draw2d(canvas, data, state, spectrum) {
     points: orderedPoints,
     labPoints: orderedLabs,
     hull: orderedHull,
-    color: "var(--indigo)",
+    color: "var(--accent)",
     alphaFn,
     pointSize: 1.7,
     pointAlpha: 0.72,
@@ -161,68 +163,103 @@ function draw2d(canvas, data, state, spectrum) {
 }
 
 function draw3d(canvas, data, state) {
-  const dpr = window.devicePixelRatio || 1;
-  const size = canvas.clientWidth || 420;
-  canvas.width = size * dpr;
-  canvas.height = size * dpr;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(240, Math.floor(canvas.clientWidth || 420));
+  const h = Math.max(220, Math.floor(canvas.clientHeight || 340));
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
   const ctx = canvas.getContext("2d");
-  ctx.scale(dpr, dpr);
-  ctx.clearRect(0, 0, size, size);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
 
   const { right, up, eye } = basis(state.theta, state.phi);
-  const MARGIN = 34;
+  const MARGIN = 36;
   const project = (v) => ({
     sx: dot3(v, right),
     sy: dot3(v, up),
     depth: dot3(v, eye),
   });
 
-  // —— 点云投影 + 视口归一化（网格与点共用同一 toPx 映射）——
+  // 固定按物理等距 Lab 框投影，杜绝随旋转抖动或长宽压扁
   const labs = data.lab_points || [];
   const slice = state.slice;
   const projected = labs.map((lab) => ({ lab, ...project(normalizeLab(lab)) }));
   if (!projected.length) return [];
+
+  const ext = 100 * LAB_SCALE;
+  const tip = 118 * LAB_SCALE;
+  const l0 = -50 * LAB_SCALE;
+  const l100 = 50 * LAB_SCALE;
+  const refCorners = [
+    [-tip, 0, -tip], [tip, 0, -tip], [-tip, 0, tip], [tip, 0, tip],
+    [0, l100 + 0.12, 0], [0, l0 - 0.1, 0],
+  ].map(project);
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   let dMin = Infinity, dMax = -Infinity;
-  for (const p of projected) {
+  for (const p of [...projected, ...refCorners]) {
     minX = Math.min(minX, p.sx); maxX = Math.max(maxX, p.sx);
     minY = Math.min(minY, p.sy); maxY = Math.max(maxY, p.sy);
     dMin = Math.min(dMin, p.depth); dMax = Math.max(dMax, p.depth);
   }
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
-  const s = (size - MARGIN * 2) / Math.max(maxX - minX, maxY - minY, 0.001);
+  const s = Math.min(
+    (w - MARGIN * 2) / Math.max(maxX - minX, 0.001),
+    (h - MARGIN * 2) / Math.max(maxY - minY, 0.001)
+  );
   const dSpan = Math.max(dMax - dMin, 0.001);
   const toPx = (p) => ({
-    sx: size / 2 + (p.sx - cx) * s,
-    sy: size / 2 - (p.sy - cy) * s, // 屏幕坐标 y 向下
+    sx: w / 2 + (p.sx - cx) * s,
+    sy: h / 2 - (p.sy - cy) * s,
     depthN: (p.depth - dMin) / dSpan,
     lab: p.lab,
   });
 
-  // —— 底面 a*b* 网格（L=0 平面，z=0）——
-  ctx.strokeStyle = withAlpha(resolveToken("--label-3"), 0.35);
+  // —— 赤道 L*=50 平面 a*b* 物理等距网格 ——
+  ctx.strokeStyle = withAlpha(resolveToken("--label-3"), 0.24);
   ctx.lineWidth = 1;
-  const gridLine = (v0, v1) => {
-    const steps = 4;
+  const seg = (a, b, col, width = 1) => {
+    const p0 = toPx(project(a));
+    const p1 = toPx(project(b));
+    ctx.strokeStyle = col;
+    ctx.lineWidth = width;
     ctx.beginPath();
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      const v = [v0[0] + (v1[0] - v0[0]) * t, v0[1] + (v1[1] - v0[1]) * t, 0];
-      const p = toPx(project(v));
-      i ? ctx.lineTo(p.sx, p.sy) : ctx.moveTo(p.sx, p.sy);
-    }
+    ctx.moveTo(p0.sx, p0.sy);
+    ctx.lineTo(p1.sx, p1.sy);
     ctx.stroke();
   };
-  for (let i = 0; i <= 4; i++) {
-    const t = i / 4;
-    gridLine([t, 0, 0], [t, 1, 0]); // 平行 b 轴
-    gridLine([0, t, 0], [1, t, 0]); // 平行 a 轴
+  for (let v = -100; v <= 100; v += 25) {
+    const t = v * LAB_SCALE;
+    seg([t, 0, -ext], [t, 0, ext], withAlpha(resolveToken("--label-3"), 0.22));
+    seg([-ext, 0, t], [ext, 0, t], withAlpha(resolveToken("--label-3"), 0.22));
+  }
+  // —— L* / ±a* / ±b* 物理坐标轴（原点 L*=50, a*=0, b*=0，右手 CIELAB：+b* → -Z，−b* → +Z）——
+  const labelCol = resolveToken("--label-2") || "#a0a0a8";
+  seg([0, l0, 0], [0, l100 + 0.08, 0], labelCol, 1.4);
+  seg([0, 0, 0], [tip, 0, 0], "#e6397b", 1.5);
+  seg([0, 0, 0], [-tip, 0, 0], "#2eb872", 1.5);
+  seg([0, 0, 0], [0, 0, -tip], "#d9a800", 1.5);
+  seg([0, 0, 0], [0, 0, tip], "#2b82f6", 1.5);
+
+  ctx.font = "600 10px ui-monospace, Menlo, monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const [txt, pt, col] of [
+    ["L*100", [0, l100 + 0.16, 0], labelCol],
+    ["L*0", [0, l0 - 0.1, 0], labelCol],
+    ["+a* 红", [tip + 0.14, 0, 0], "#e6397b"],
+    ["−a* 绿", [-tip - 0.14, 0, 0], "#2eb872"],
+    ["+b* 黄", [0, 0, -tip - 0.14], "#d9a800"],
+    ["−b* 蓝", [0, 0, tip + 0.14], "#2b82f6"],
+  ]) {
+    const q = toPx(project(pt));
+    ctx.fillStyle = col;
+    ctx.fillText(txt, q.sx, q.sy);
   }
 
   const screenPts = projected.map(toPx);
 
-  // —— painter 算法：由远及近绘制，点尺寸随深度 1.1 → 2.4px ——
+  // —— painter 算法：由远及近绘制 ——
   const sorted = [...screenPts].sort((a, b) => a.depthN - b.depthN);
   if (state.showPoints !== false) for (const p of sorted) {
     const inSlice = slice == null || Math.abs(p.lab[0] - slice) <= 6;
@@ -230,7 +267,7 @@ function draw3d(canvas, data, state) {
     if (alpha <= 0.02) continue;
     ctx.fillStyle = withAlpha(labToCss(p.lab), alpha);
     ctx.beginPath();
-    ctx.arc(p.sx, p.sy, 1.1 + p.depthN * 1.3, 0, Math.PI * 2);
+    ctx.arc(p.sx, p.sy, 1.2 + p.depthN * 1.2, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -247,13 +284,22 @@ registerRenderer("canvas2d", canvas2d);
  */
 export function createGamutView(
   el,
-  { getData, levels = 7, intents = false, defaultIntent = "relative", onData = null } = {}
+  {
+    getData,
+    levels = 7,
+    intents = false,
+    defaultIntent = "relative",
+    initialMode = "2d",
+    hide2dToggle = false,
+    onData = null,
+  } = {}
 ) {
-  let mode = "2d";
+  let mode = initialMode === "3d" ? "3d" : "2d";
+  let surfaceMode = "nonconvex"; // "nonconvex" | "convex"
   let intent = defaultIntent;
-  let theta = 35;
-  let phi = 25;
-  let zoom = 2.2;
+  let theta = 55;
+  let phi = 24;
+  let zoom = 2.75;
   let slice = null;
   let hoverCb = null;
   let data = null;
@@ -284,35 +330,52 @@ export function createGamutView(
     ? `
       <div class="seg seg-compact" data-role="intent" title="切换 ICC 色度采样意图">
         <button type="button" data-intent="relative" class="${intent === "relative" ? "active" : ""}"
-          title="相对色度（A2B1 表，纸白归一化到 D65）">相对色度</button>
+          title="相对色度（A2B1 表，纸白归一化到 D50 PCS）">相对</button>
         <button type="button" data-intent="absolute" class="${intent === "absolute" ? "active" : ""}"
-          title="绝对色度（含真实纸张底色偏移）">绝对色度</button>
+          title="绝对色度（含真实纸张底色偏移）">绝对</button>
       </div>`
     : "";
 
-  el.innerHTML = `
-    <div class="gamut-toolbar">
+  const modeSwitchHtml = hide2dToggle
+    ? ""
+    : `
       <div class="seg" data-role="mode">
-        <button data-mode="2d" class="active">2D 平面</button>
-        <button data-mode="3d">3D 体积</button>
-      </div>
-      ${intentSwitchHtml}
-      <div class="gamut-legend" role="group" aria-label="色域与图层选择">
+        <button data-mode="2d" class="${mode === "2d" ? "active" : ""}">2D 平面</button>
+        <button data-mode="3d" class="${mode === "3d" ? "active" : ""}">3D 体积</button>
+      </div>`;
+
+  const surfaceSwitchHtml = `
+      <div class="seg seg-compact" data-role="surface" title="切换 3D 表面建模算法">
+        <button type="button" data-surface="nonconvex" class="active" title="真实非凸 SMGBD / 立方体表面">非凸 SMGBD</button>
+        <button type="button" data-surface="convex" title="Qhull 凸包包络（对照高估区域）">Qhull 凸包</button>
+      </div>`;
+
+  const legend2dHtml = hide2dToggle
+    ? ""
+    : `
         <button class="gamut-layer-toggle" type="button" data-layer="spectrum" aria-pressed="true"
           title="显示 / 隐藏 CIE 光谱轨迹（仅 2D）">
           <i class="gamut-dot gamut-dot-spectrum" aria-hidden="true"></i><span>光谱轨迹</span>
         </button>
-        ${refGamutButtons}
+        ${refGamutButtons}`;
+
+  el.innerHTML = `
+    <div class="gamut-toolbar">
+      ${modeSwitchHtml}
+      ${intentSwitchHtml}
+      ${surfaceSwitchHtml}
+      <div class="gamut-legend" role="group" aria-label="色域与图层选择">
+        ${legend2dHtml}
         <button class="gamut-layer-toggle" type="button" data-layer="hull" aria-pressed="true"
-          title="显示 / 隐藏工艺凸包边界（3D 下控制凸包外壳）">
-          <i class="gamut-dot gamut-dot-hull" aria-hidden="true"></i><span>工艺凸包</span>
+          title="显示 / 隐藏工艺外表面网格">
+          <i class="gamut-dot gamut-dot-hull" aria-hidden="true"></i><span>外壳网格</span>
         </button>
         <button class="gamut-layer-toggle" type="button" data-layer="points" aria-pressed="true"
           title="显示 / 隐藏采样点（按 L* 着色）">
           <i class="gamut-dot gamut-dot-proc" aria-hidden="true"></i><span>采样点</span>
         </button>
       </div>
-      <span class="gamut-hint" data-role="hint">悬停读取：采样点 / 光谱波长</span>
+      <span class="gamut-hint" data-role="hint">拖拽旋转 · 双击复位</span>
     </div>
     <div class="gamut-stage">
       <div class="gamut-loading"><span class="spinner"></span>正在经 ICC 采样色域…</div>
@@ -409,7 +472,14 @@ export function createGamutView(
     const spectrumToggle = el.querySelector('[data-layer="spectrum"]');
     const hullToggle = el.querySelector('[data-layer="hull"]');
     const pointsToggle = el.querySelector('[data-layer="points"]');
+    const surfaceSeg = el.querySelector('[data-role="surface"]');
     const hint = el.querySelector('[data-role="hint"]');
+    if (surfaceSeg) {
+      surfaceSeg.hidden = mode !== "3d";
+      surfaceSeg.querySelectorAll("button[data-surface]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.surface === surfaceMode);
+      });
+    }
     [
       [spectrumToggle, showSpectrum],
       [hullToggle, showHull],
@@ -438,11 +508,11 @@ export function createGamutView(
     }
     if (hullToggle) {
       hullToggle.title =
-        mode === "3d" ? "显示 / 隐藏 3D 凸包外壳网格" : "显示 / 隐藏工艺凸包轮廓";
+        mode === "3d" ? "显示 / 隐藏 3D 外表面网格" : "显示 / 隐藏工艺凸包轮廓";
     }
     if (hint) {
       hint.textContent =
-        mode === "3d" ? "拖拽旋转 · 双击复位" : "悬停读取：采样点 / 光谱波长";
+        mode === "3d" ? "CIELAB 等距 · 拖拽旋转 · 滚轮缩放 · 双击复位" : "悬停读取：采样点 / 光谱波长";
     }
     updateSampledText();
   }
@@ -467,6 +537,7 @@ export function createGamutView(
       if (disposed || !data) return;
       const renderState = {
         mode,
+        surfaceMode,
         theta,
         phi,
         slice,
@@ -600,8 +671,8 @@ export function createGamutView(
       const dx = e.clientX - lastPointer.x;
       const dy = e.clientY - lastPointer.y;
       lastPointer = { x: e.clientX, y: e.clientY };
-      theta = (theta + dx * 0.5) % 360;
-      phi = Math.min(80, Math.max(10, phi + dy * 0.35));
+      theta = (theta - dx * 0.5 + 360) % 360;
+      phi = Math.min(88, Math.max(-35, phi + dy * 0.35));
       schedule();
       return;
     }
@@ -646,28 +717,44 @@ export function createGamutView(
   stage.addEventListener("wheel", (e) => {
     if (mode !== "3d" || threeState !== "ready") return;
     e.preventDefault();
-    zoom = Math.min(4, Math.max(1.4, zoom * (e.deltaY > 0 ? 1.08 : 0.92)));
+    zoom = Math.min(4.5, Math.max(1.25, zoom * (e.deltaY > 0 ? 1.08 : 0.92)));
     schedule();
   }, { passive: false });
   stage.addEventListener("dblclick", () => {
     if (mode !== "3d") return;
-    // prefers-reduced-motion 下直接置位，无动画
-    theta = 35; phi = 25; zoom = 2.2;
+    theta = 55; phi = 24; zoom = 2.75;
     schedule();
   });
 
-  el.querySelector('[data-role="mode"]').addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-mode]");
-    if (!btn || btn.dataset.mode === mode) return;
-    mode = btn.dataset.mode;
-    el.querySelectorAll('[data-role="mode"] button').forEach((b) =>
-      b.classList.toggle("active", b === btn)
-    );
-    hideTip();
-    if (mode === "3d") ensureThree();
-    updateBadge();
-    schedule();
-  });
+  const modeBar = el.querySelector('[data-role="mode"]');
+  if (modeBar) {
+    modeBar.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-mode]");
+      if (!btn || btn.dataset.mode === mode) return;
+      mode = btn.dataset.mode;
+      modeBar.querySelectorAll("button").forEach((b) =>
+        b.classList.toggle("active", b === btn)
+      );
+      hideTip();
+      if (mode === "3d") ensureThree();
+      updateBadge();
+      schedule();
+    });
+  }
+
+  const surfaceBar = el.querySelector('[data-role="surface"]');
+  if (surfaceBar) {
+    surfaceBar.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-surface]");
+      if (!btn || btn.dataset.surface === surfaceMode) return;
+      surfaceMode = btn.dataset.surface;
+      surfaceBar.querySelectorAll("button[data-surface]").forEach((b) =>
+        b.classList.toggle("active", b === btn)
+      );
+      updateLayerUI();
+      schedule();
+    });
+  }
 
   const intentBar = el.querySelector('[data-role="intent"]');
   if (intentBar) {
@@ -732,6 +819,10 @@ export function createGamutView(
   // 监听 stage 而非 2D canvas，确保 3D 模式下 canvas.hidden=true 时窗口缩放也能重绘
   const disposers = [observeRedraw(stage, schedule)];
 
+  if (mode === "3d") {
+    ensureThree();
+    updateBadge();
+  }
   load();
 
   return {

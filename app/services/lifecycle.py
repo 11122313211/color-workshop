@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .filedb import JsonStore, MAINTENANCE_LOCK
-from .processes import DATA_DIR
+from .processes import get_data_dir
 
 ARCHIVED_CODE = "PROCESS_ARCHIVED"
 ARCHIVED_MESSAGE = "工艺已归档，只读"
@@ -170,12 +170,13 @@ def permanently_delete_process(process_doc: dict) -> dict:
             raise ProcessNotArchivedError(ProcessNotArchivedError.message)
 
         now = _now()
+        data_dir = get_data_dir()
         icc_name = Path(str(latest_proc.get("icc_file", "") or "")).name
-        icc_path = DATA_DIR / "processes" / icc_name if icc_name else None
+        icc_path = data_dir / "processes" / icc_name if icc_name else None
         icc_existed = bool(icc_path and icc_path.exists())
 
         # 1) 测量会话批量解绑保留（证据不删）
-        session_store = JsonStore(DATA_DIR / "measurements.json")
+        session_store = JsonStore(data_dir / "measurements.json")
 
         def _detach_sessions(data: dict) -> int:
             count = 0
@@ -191,7 +192,7 @@ def permanently_delete_process(process_doc: dict) -> dict:
         detached_sessions = session_store.update(_detach_sessions)
 
         # 2) 主观评价批量解绑保留（证据不删）
-        evaluation_store = JsonStore(DATA_DIR / "evaluations.json")
+        evaluation_store = JsonStore(data_dir / "evaluations.json")
 
         def _detach_evaluations(data: dict) -> int:
             count = 0
@@ -207,7 +208,7 @@ def permanently_delete_process(process_doc: dict) -> dict:
         detached_evaluations = evaluation_store.update(_detach_evaluations)
 
         # 3) 2AFC 偏好记录批量解绑保留（全局/场景偏好学习证据不删）
-        pref_store = JsonStore(DATA_DIR / "gma_preferences.json")
+        pref_store = JsonStore(data_dir / "gma_preferences.json")
 
         def _detach_prefs(data: dict) -> int:
             count = 0

@@ -15,7 +15,7 @@ import uuid
 from datetime import datetime
 
 from .filedb import JsonStore
-from .processes import DATA_DIR
+from .processes import get_data_dir
 
 #: 轮次对比的噪声地板：max ΔE 变化不超过该值视为持平（与 8-bit Lab 量化 ±0.4 同量级）
 VERDICT_EPS = 0.05
@@ -39,7 +39,7 @@ class CalibrationStore:
     """校准轮次存储（data/calibrations.json）。"""
 
     def __init__(self) -> None:
-        self._store = JsonStore(DATA_DIR / "calibrations.json")
+        self._store = JsonStore(lambda: get_data_dir() / "calibrations.json")
 
     def save_round(self, process_id: str, icc_sha256: str, session_id: str, report: dict,
                    bias_before: list[float], bias_after: list[float]) -> dict:

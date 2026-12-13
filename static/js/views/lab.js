@@ -54,7 +54,7 @@ const DEFAULT_SPDS = ["D50", "D65", "FL11", "LED-B3", "LED-RGB1"];
 
 // 模块级缓存，子台切换时保留已拉取的光谱/色域/显示器特征化数据
 const labCache = {
-  gamutMode: "uv",
+  gamutMode: "xy",
   gamutCache: new Map(),
   spectrumCache: null,
   dispCharMap: new Map(),
@@ -267,11 +267,14 @@ export async function renderLabView(stage, leftPanel, ctx) {
               </div>
             </div>
             <div class="row">
-              <button class="btn btn-sm ${labCache.gamutMode === "uv" ? "btn-primary" : ""}" data-gm="uv" type="button">u'v'</button>
-              <button class="btn btn-sm ${labCache.gamutMode === "xy" ? "btn-primary" : ""}" data-gm="xy" type="button">xy</button>
+              <button class="btn btn-sm ${labCache.gamutMode === "xy" ? "btn-primary" : ""}" data-gm="xy" type="button" title="CIE 1931 xy 色度图">xy</button>
+              <button class="btn btn-sm ${labCache.gamutMode === "uv" ? "btn-primary" : ""}" data-gm="uv" type="button" title="CIE 1976 u'v' 均匀色度图">u'v'</button>
             </div>
           </div>
-          <canvas id="lab-cie-canvas" style="width:100%;height:300px;display:block"></canvas>
+          <div class="chart-stage-rel">
+            <canvas id="lab-cie-canvas" style="width:100%;height:360px;display:block;cursor:crosshair"></canvas>
+            <div class="chart-hover-tip" id="lab-cie-tip" hidden></div>
+          </div>
           ${
             cov
               ? `<div class="row-wrap" style="margin-top:8px">
@@ -324,12 +327,50 @@ export async function renderLabView(stage, leftPanel, ctx) {
       </div>
     `;
 
-    // 2D CIE xy / u'v'
+    // 2D CIE xy / u'v'（严格 1:1 等比 + 实时悬停色度/波长读数）
     const c2d = stage.querySelector("#lab-cie-canvas");
+    const c2dTip = stage.querySelector("#lab-cie-tip");
     if (c2d && labCache.spectrumCache) {
-      const draw = () => drawChromaticityChart(c2d, gamutData, labCache.spectrumCache, { mode: labCache.gamutMode });
+      let cieApi = null;
+      const draw = () => {
+        cieApi = drawChromaticityChart(c2d, gamutData, labCache.spectrumCache, { mode: labCache.gamutMode });
+      };
       draw();
       cleanups.push(observeRedraw(c2d, draw));
+
+      if (c2dTip) {
+        c2d.addEventListener("pointermove", (e) => {
+          if (!cieApi) return;
+          const rect = c2d.getBoundingClientRect();
+          const px = e.clientX - rect.left;
+          const py = e.clientY - rect.top;
+          const hit = cieApi.hitTest(px, py, 10);
+          if (!hit) {
+            c2dTip.hidden = true;
+            return;
+          }
+          const isUv = cieApi.mode === "uv";
+          const coordLabel = isUv
+            ? `u' ${hit.cx.toFixed(4)} · v' ${hit.cy.toFixed(4)}`
+            : `x ${hit.cx.toFixed(4)} · y ${hit.cy.toFixed(4)}`;
+          c2dTip.innerHTML =
+            hit.kind === "spectrum"
+              ? `<b>${hit.wl} nm</b> · ${coordLabel}`
+              : hit.lab
+              ? `<b>Lab [${hit.lab.map((v) => Number(v).toFixed(1)).join(", ")}]</b> · ${coordLabel}`
+              : coordLabel;
+          c2dTip.hidden = false;
+          const tw = c2dTip.offsetWidth || 160;
+          const th = c2dTip.offsetHeight || 24;
+          const left = Math.min(Math.max(6, px + 12), Math.max(6, rect.width - tw - 6));
+          const top = Math.max(6, py - th - 10);
+          c2dTip.style.left = `${left}px`;
+          c2dTip.style.top = `${top}px`;
+        });
+        c2d.addEventListener("pointerleave", () => {
+          c2dTip.hidden = true;
+        });
+      }
     }
     stage.querySelectorAll("[data-gm]").forEach((b) => {
       b.addEventListener("click", () => {
@@ -338,11 +379,11 @@ export async function renderLabView(stage, leftPanel, ctx) {
       });
     });
 
-    // 3D 非凸 SMGBD 视口（弹出后自动添加 .has-popped，左侧色度图铺满整行）
+    // 3D 非凸 SMGBD 视口（弹出后自动添加 .has-popped，左侧色度图铺满整行；停靠态隐藏冗余 2D 切换）
     const dockHost = stage.querySelector("#lab-3d-dock-host");
     if (dockHost) {
       const body3d = document.createElement("div");
-      body3d.style.minHeight = "320px";
+      body3d.style.minHeight = "360px";
       if (gamutData && proc) {
         let gView = null;
         const widget = createDockableWidget({
@@ -350,8 +391,8 @@ export async function renderLabView(stage, leftPanel, ctx) {
           title: `3D 非凸 SMGBD 色域 · ${proc.name}`,
           dockHost,
           bodyEl: body3d,
-          defaultWidth: 480,
-          defaultHeight: 420,
+          defaultWidth: 520,
+          defaultHeight: 460,
           onResize: () => gView && gView.redraw && gView.redraw(),
         });
         if (widget) cleanups.push(() => widget.destroy());
@@ -363,8 +404,9 @@ export async function renderLabView(stage, leftPanel, ctx) {
           },
           levels: 7,
           intents: true,
+          initialMode: "3d",
+          hide2dToggle: true,
         });
-        if (gView?.setMode) gView.setMode("3d");
         if (gView?.destroy) cleanups.push(() => gView.destroy());
       } else {
         body3d.innerHTML = `<div class="empty"><div class="empty-desc">导入 ICC 后展示真 3D 非凸色域网格</div></div>`;
@@ -680,7 +722,10 @@ export async function renderLabView(stage, leftPanel, ctx) {
             <div class="card-sub">M1 原生 1nm CMF × 5nm SPD 公共网格梯形积分，精确捕捉 FL11 与 LED 窄带尖峰</div>
           </div>
         </div>
-        <canvas id="lab-spd-canvas" style="width:100%;height:280px;display:block"></canvas>
+        <div class="chart-stage-rel">
+          <canvas id="lab-spd-canvas" style="width:100%;height:320px;display:block;cursor:crosshair"></canvas>
+          <div class="chart-hover-tip" id="lab-spd-tip" hidden></div>
+        </div>
       </div>
 
       <div class="card">
@@ -708,10 +753,45 @@ export async function renderLabView(stage, leftPanel, ctx) {
     `;
 
     const cSpd = stage.querySelector("#lab-spd-canvas");
+    const cSpdTip = stage.querySelector("#lab-spd-tip");
     if (cSpd && activeSeries.length) {
-      const draw = () => drawSpdChart(cSpd, activeSeries);
+      let spdApi = null;
+      const draw = () => {
+        spdApi = drawSpdChart(cSpd, activeSeries);
+      };
       draw();
       cleanups.push(observeRedraw(cSpd, draw));
+
+      if (cSpdTip) {
+        cSpd.addEventListener("pointermove", (e) => {
+          if (!spdApi) return;
+          const rect = cSpd.getBoundingClientRect();
+          const px = e.clientX - rect.left;
+          const py = e.clientY - rect.top;
+          const wl = spdApi.wlFromX(px);
+          if (wl == null) {
+            cSpdTip.hidden = true;
+            return;
+          }
+          const rows = spdApi.series
+            .slice(0, 6)
+            .map((s) => {
+              const idx = (s.wavelengths || []).indexOf(wl);
+              const v = idx >= 0 ? Number(s.values[idx]).toFixed(3) : "—";
+              return `<span style="color:${s._color}">●</span> ${esc(s.id)} ${v}`;
+            })
+            .join(" · ");
+          cSpdTip.innerHTML = `<b>${wl} nm</b> &nbsp;${rows}`;
+          cSpdTip.hidden = false;
+          const tw = cSpdTip.offsetWidth || 180;
+          const th = cSpdTip.offsetHeight || 24;
+          cSpdTip.style.left = `${Math.min(Math.max(6, px + 12), Math.max(6, rect.width - tw - 6))}px`;
+          cSpdTip.style.top = `${Math.max(6, py - th - 10)}px`;
+        });
+        cSpd.addEventListener("pointerleave", () => {
+          cSpdTip.hidden = true;
+        });
+      }
     }
 
     stage.querySelectorAll("tr[data-spd-row]").forEach((tr) => {

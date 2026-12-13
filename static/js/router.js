@@ -129,7 +129,12 @@ function setActiveNav(hash) {
   });
 }
 
+let routerStarted = false;
+
 export function startRouter() {
-  window.addEventListener("hashchange", resolve);
-  resolve();
+  if (!routerStarted) {
+    routerStarted = true;
+    window.addEventListener("hashchange", resolve);
+  }
+  return resolve();
 }

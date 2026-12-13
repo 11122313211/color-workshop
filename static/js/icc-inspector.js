@@ -39,6 +39,7 @@ export function drawHdrCurves(canvas, payload, { highlightTransfer = null } = {}
   const colText = cs.getPropertyValue("--label").trim() || "#1d1d1f";
   const colSub = cs.getPropertyValue("--label-2").trim() || "#6e6e73";
   const colGrid = cs.getPropertyValue("--separator").trim() || "rgba(128,128,128,0.22)";
+  const colAxis = cs.getPropertyValue("--separator-strong").trim() || "rgba(128,128,128,0.45)";
   const colBg = cs.getPropertyValue("--bg-elev").trim() || "transparent";
 
   ctx.clearRect(0, 0, cssW, cssH);
@@ -47,7 +48,7 @@ export function drawHdrCurves(canvas, payload, { highlightTransfer = null } = {}
     ctx.fillRect(0, 0, cssW, cssH);
   }
 
-  const pad = { l: 44, r: 18, t: 18, b: 32 };
+  const pad = { l: 54, r: 20, t: 18, b: 46 };
   const plotW = Math.max(40, cssW - pad.l - pad.r);
   const plotH = Math.max(40, cssH - pad.t - pad.b);
 
@@ -59,12 +60,29 @@ export function drawHdrCurves(canvas, payload, { highlightTransfer = null } = {}
   };
   const toY = (yVal) => pad.t + (1 - Math.max(0, Math.min(1, yVal))) * plotH;
 
-  // 网格（log10 x 轴：10^-4 .. 1；线性 y 轴：0 .. 1）
+  // 对数次刻度辅助线（每十倍频 2..9 细线，直观呈现 log10 轴尺度）
+  ctx.save();
+  ctx.strokeStyle = colGrid;
+  ctx.globalAlpha = 0.42;
+  ctx.lineWidth = 0.8;
+  for (let dec = -4; dec < 0; dec++) {
+    for (let m = 2; m <= 9; m++) {
+      const mx = toX(m * 10 ** dec);
+      ctx.beginPath();
+      ctx.moveTo(mx, pad.t);
+      ctx.lineTo(mx, pad.t + plotH);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  // 主网格（log10 x 轴：10^-4 .. 1；线性 y 轴：0 .. 1）
   ctx.strokeStyle = colGrid;
   ctx.lineWidth = 1;
   ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
   ctx.fillStyle = colSub;
 
+  const SUP = { "-4": "⁻⁴", "-3": "⁻³", "-2": "⁻²", "-1": "⁻¹" };
   for (let dec = -4; dec <= 0; dec++) {
     const gx = toX(10 ** dec);
     ctx.beginPath();
@@ -73,7 +91,7 @@ export function drawHdrCurves(canvas, payload, { highlightTransfer = null } = {}
     ctx.stroke();
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
-    const lbl = dec === 0 ? "1" : `10^${dec}`;
+    const lbl = dec === 0 ? "1" : `10${SUP[String(dec)] || `^${dec}`}`;
     ctx.fillText(lbl, gx, pad.t + plotH + 6);
   }
 
@@ -86,14 +104,31 @@ export function drawHdrCurves(canvas, payload, { highlightTransfer = null } = {}
     ctx.stroke();
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    ctx.fillText(yv.toFixed(2), pad.l - 6, gy);
+    ctx.fillText(yv.toFixed(2), pad.l - 7, gy);
   }
 
-  // 坐标轴标题
+  // 坐标轴实线外框
+  ctx.strokeStyle = colAxis;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(pad.l, pad.t);
+  ctx.lineTo(pad.l, pad.t + plotH);
+  ctx.lineTo(pad.l + plotW, pad.t + plotH);
+  ctx.stroke();
+
+  // 坐标轴标题（留足底边距，杜绝与对数刻度重叠）
   ctx.fillStyle = colSub;
+  ctx.font = "11px system-ui, -apple-system, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "bottom";
-  ctx.fillText("归一化线性输入（log₁₀ 轴：PQ = L / 10000 nits；HLG / SDR = 相对线性）", pad.l + plotW / 2, cssH - 2);
+  ctx.fillText("归一化线性输入（log₁₀ 轴：PQ = L / 10000 nits；HLG / SDR = 相对线性）", pad.l + plotW / 2, cssH - 3);
+  ctx.save();
+  ctx.translate(14, pad.t + plotH / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("编码信号 [0, 1]", 0, 0);
+  ctx.restore();
 
   // 曲线绘制
   for (const curve of payload.curves) {
@@ -139,13 +174,22 @@ export function drawHdrCurves(canvas, payload, { highlightTransfer = null } = {}
     ctx.fill();
 
     ctx.font = "11px system-ui, -apple-system, sans-serif";
-    ctx.fillStyle = colText;
-    const alignRight = rx > pad.l + plotW * 0.65;
+    const lblText = `${ref.transfer.toUpperCase()} ${ref.label}`;
+    const tw = ctx.measureText(lblText).width;
+    const alignRight = rx > pad.l + plotW * 0.62;
+    let tx = rx + (alignRight ? -8 : 8);
+    if (alignRight && tx - tw < pad.l + 4) tx = pad.l + 4 + tw;
+    if (!alignRight && tx + tw > pad.l + plotW - 4) tx = pad.l + plotW - 4 - tw;
+    const ty = ry + (ref.transfer === "pq" ? -8 : 16);
     ctx.textAlign = alignRight ? "right" : "left";
     ctx.textBaseline = "bottom";
-    const dy = ref.transfer === "pq" ? -8 : 16;
-    const dx = alignRight ? -8 : 8;
-    ctx.fillText(`${ref.transfer.toUpperCase()} ${ref.label}`, rx + dx, ry + dy);
+    if (colBg && colBg !== "transparent") {
+      ctx.strokeStyle = colBg;
+      ctx.lineWidth = 3.5;
+      ctx.strokeText(lblText, tx, ty);
+    }
+    ctx.fillStyle = colText;
+    ctx.fillText(lblText, tx, ty);
   }
 }
 

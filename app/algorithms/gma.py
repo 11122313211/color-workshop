@@ -25,7 +25,8 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 import numpy as np
-from scipy.special import erf
+
+from ._deps import get_scipy_erf
 
 from .appearance import (
     ViewingCondition,
@@ -441,6 +442,8 @@ def _sigmoidal_lightness(
     """Braun & Fairchild (1999) / CIE TC8-03 高斯累积分布 S 型明度压缩。"""
     span_src = max(j_src_max - j_src_min, 1e-6)
     t = np.clip((j_src - j_src_min) / span_src, 0.0, 1.0)
+
+    erf = get_scipy_erf()
 
     def _cdf(v: np.ndarray | float) -> np.ndarray:
         return 0.5 * (1.0 + erf((np.asarray(v, dtype=np.float64) - x0) / (sigma * math.sqrt(2.0))))

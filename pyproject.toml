@@ -50,7 +50,7 @@ Repository = "https://github.com/11122313211/color-workshop"
 version = { attr = "app.version.__version__" }
 
 [tool.setuptools.packages.find]
-include = ["app*", "scripts*"]
+include = ["app*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

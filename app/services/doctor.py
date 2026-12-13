@@ -20,9 +20,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..config import get_settings
+from ..config import get_settings, resolve_data_dir
 from ..version import PRODUCT_NAME, __version__
-from .processes import DATA_DIR
 
 REQUIRED_DEPS: tuple[tuple[str, str], ...] = (
     ("fastapi", "fastapi"),
@@ -172,11 +171,11 @@ def _check_data_dir(data_dir: Path) -> dict[str, Any]:
     )
 
 
-def _check_integrity() -> dict[str, Any]:
+def _check_integrity(data_dir: Path) -> dict[str, Any]:
     try:
         from .integrity import build_report
 
-        rep = build_report()
+        rep = build_report(data_dir=data_dir)
         summary = rep.get("summary") or {}
         issues = int(summary.get("issues_total", 0) or 0)
         detail = {
@@ -228,13 +227,13 @@ def _check_external_tools() -> dict[str, Any]:
 def collect_doctor_report(data_dir: Path | None = None) -> dict[str, Any]:
     """收集完整环境与运行时自诊断报告。"""
     settings = get_settings()
-    target_dir = Path(data_dir) if data_dir is not None else Path(DATA_DIR)
+    target_dir = resolve_data_dir(data_dir)
     checks = [
         _check_python(),
         _check_dependencies(),
         _check_littlecms(),
         _check_data_dir(target_dir),
-        _check_integrity(),
+        _check_integrity(target_dir),
         _check_external_tools(),
     ]
     counts = {

@@ -18,9 +18,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..config import resolve_data_dir
 from ..version import __version__
 from .filedb import MAINTENANCE_LOCK
-from .processes import DATA_DIR
 
 BACKUP_SCHEMA = "color-workshop.backup/1"
 MAX_BACKUP_VERIFY_BYTES = 100 * 1024 * 1024
@@ -61,7 +61,7 @@ def _sha256_hex(data: bytes) -> str:
 
 def create_backup_bytes(data_dir: Path | None = None) -> tuple[bytes, dict[str, Any]]:
     """把数据目录打包为带 SHA-256 清单的 ZIP 字节流并返回摘要。"""
-    root = Path(data_dir) if data_dir is not None else Path(DATA_DIR)
+    root = resolve_data_dir(data_dir)
     created_at = datetime.now().isoformat(timespec="seconds")
 
     entries: list[tuple[str, bytes]] = []

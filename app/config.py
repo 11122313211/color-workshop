@@ -26,14 +26,28 @@ class Settings:
     log_level: str
 
 
+def _default_data_dir() -> Path:
+    """源码目录运行时使用仓库 ./data；非源码 wheel 安装时回落到用户应用数据目录。"""
+    if (ROOT_DIR / "pyproject.toml").is_file() or (ROOT_DIR / "static").is_dir():
+        return (ROOT_DIR / "data").resolve()
+    if os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app:
+            return (Path(local_app) / "ColorWorkshop" / "data").resolve()
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg:
+        return (Path(xdg) / "color-workshop" / "data").resolve()
+    return (Path.home() / ".local" / "share" / "color-workshop" / "data").resolve()
+
+
 def resolve_data_dir(override: str | Path | None = None) -> Path:
-    """解析运行时数据目录（显式参数 > COLORFORGE_DATA_DIR > 仓库 ./data）。"""
+    """解析运行时数据目录（显式参数 > COLORFORGE_DATA_DIR > 默认目录）。"""
     if override is not None and str(override).strip():
         return Path(override).expanduser().resolve()
     env_dir = os.environ.get("COLORFORGE_DATA_DIR", "").strip()
     if env_dir:
         return Path(env_dir).expanduser().resolve()
-    return (ROOT_DIR / "data").resolve()
+    return _default_data_dir()
 
 
 def _parse_port(raw: str | None, default: int = DEFAULT_PORT) -> int:

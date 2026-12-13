@@ -105,8 +105,7 @@ const M_ADAPT = [
   [-0.0282895, 1.0099416, 0.0210077],
   [0.0122982, -0.0204830, 1.3299098],
 ];
-const XYZ_D50 = [0.96422, 1.0, 0.82521]; // D50 白点 XYZ
-const XYZ_D65 = [0.95047, 1.0, 1.08883]; // D65 白点 XYZ
+const XYZ_D50 = [0.96422, 1.0, 0.82521]; // CIE D50 2° 白点 XYZ (ICC PCS)
 const M_XYZ2RGB = [
   [3.2404542, -1.5371385, -0.4985314],
   [-0.9692660, 1.8760108, 0.0415560],
@@ -121,19 +120,23 @@ function mul3(m, v) {
   ];
 }
 
+// CIE 15:2018 精确反变换常数：ε = (6/29)³, κ = (29/3)³
+const LAB_DELTA = 6 / 29;
+const LAB_KAPPA = 24389 / 27;
+
 function labToXyzD65(lab) {
   const [L, a, b] = lab;
   const fy = (L + 16) / 116;
   const fx = fy + a / 500;
   const fz = fy - b / 200;
-  const f2inv = (f) => (f ** 3 > 0.008856 ? f ** 3 : (f - 4 / 29) / 7.787);
+  const fInv = (f) => (f > LAB_DELTA ? f ** 3 : (116 * f - 16) / LAB_KAPPA);
   const xyzD50 = [
-    f2inv(fx) * XYZ_D50[0],
-    (L > 8 ? ((L + 16) / 116) ** 3 : L / (116 * 7.787)) * XYZ_D50[1],
-    f2inv(fz) * XYZ_D50[2],
+    fInv(fx) * XYZ_D50[0],
+    (L > 8 ? fy ** 3 : L / LAB_KAPPA) * XYZ_D50[1],
+    fInv(fz) * XYZ_D50[2],
   ];
-  const rel = mul3(M_ADAPT, xyzD50);
-  return rel.map((v, i) => (v * XYZ_D65[i]) / XYZ_D50[i]);
+  // M_ADAPT 已完整包含 Bradford D50→D65 色适应（M_ADAPT · XYZ_D50 == XYZ_D65），严禁二次缩放
+  return mul3(M_ADAPT, xyzD50);
 }
 
 function srgbOetf(c) {
@@ -244,17 +247,22 @@ export function recipeLine(recipe) {
 
 /* ---------- 迭代轨迹 sparkline ---------- */
 export function sparkline(values, { width = 120, height = 30, tolerance = 2.0 } = {}) {
-  if (!values.length) return "";
-  const max = Math.max(...values, tolerance * 1.4);
-  const pts = values.map((v, i) => {
-    const x = (i / Math.max(values.length - 1, 1)) * (width - 4) + 2;
+  if (!Array.isArray(values) || !values.length) return "";
+  const clean = values.map((v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  });
+  const tol = Number.isFinite(Number(tolerance)) && Number(tolerance) > 0 ? Number(tolerance) : 2.0;
+  const max = Math.max(1e-6, ...clean, tol * 1.4);
+  const pts = clean.map((v, i) => {
+    const x = (i / Math.max(clean.length - 1, 1)) * (width - 4) + 2;
     const y = height - 3 - (v / max) * (height - 6);
     return `${x.toFixed(1)},${y.toFixed(1)}`;
   });
-  const tolY = height - 3 - (tolerance / max) * (height - 6);
-  const color = values[values.length - 1] <= tolerance ? "var(--green)" : "var(--orange)";
+  const tolY = height - 3 - (tol / max) * (height - 6);
+  const color = clean[clean.length - 1] <= tol ? "var(--green)" : "var(--orange)";
   return `<svg width="${width}" height="${height}" class="spark" aria-hidden="true">
-    <line x1="2" y1="${tolY}" x2="${width - 2}" y2="${tolY}" stroke="var(--label-3)" stroke-dasharray="3 3" stroke-width="1"/>
+    <line x1="2" y1="${tolY.toFixed(1)}" x2="${width - 2}" y2="${tolY.toFixed(1)}" stroke="var(--label-3)" stroke-dasharray="3 3" stroke-width="1"/>
     <polyline points="${pts.join(" ")}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     ${pts.map((p) => `<circle cx="${p.split(",")[0]}" cy="${p.split(",")[1]}" r="2" fill="${color}"/>`).join("")}
   </svg>`;
@@ -310,7 +318,7 @@ export function fetchSpectrum() {
   return _spectrumPromise;
 }
 
-const LOCUS_LABEL_WAVELENGTHS = [460, 500, 540, 580, 620, 700];
+const LOCUS_LABEL_WAVELENGTHS = [460, 480, 520, 540, 560, 580, 600, 620, 700];
 
 function rectsOverlap(a, b) {
   return !(a.right < b.left || a.left > b.right || a.bottom < b.top || a.top > b.bottom);
@@ -320,7 +328,7 @@ function rectsOverlap(a, b) {
  * 光谱轨迹置顶绘制：先铺背景描边，再叠加波长标注并做碰撞避让。
  * 返回所有轨迹点的屏幕坐标，供 gamut-view 的悬停命中使用。
  */
-function drawSpectrumOverlay(ctx, spectrum, px, py, size, pad) {
+function drawSpectrumOverlay(ctx, spectrum, px, py, w, h, pad) {
   if (!spectrum || !spectrum.locus || spectrum.locus.length < 2) return [];
   const locus = spectrum.locus;
   const spectrumPoints = locus.map((point) => ({
@@ -332,6 +340,7 @@ function drawSpectrumOverlay(ctx, spectrum, px, py, size, pad) {
     sy: py(point.y),
     hex: point.hex,
   }));
+  const haloColor = withAlpha(resolveToken("--bg-elev"), 0.92);
   ctx.save();
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
@@ -347,10 +356,10 @@ function drawSpectrumOverlay(ctx, spectrum, px, py, size, pad) {
 
   // 中性底描边把光谱轨迹从密集点云中“托”出来，再按波长着色。
   trace();
-  ctx.strokeStyle = withAlpha(resolveToken("--bg-elevated"), 0.92);
-  ctx.lineWidth = 6;
+  ctx.strokeStyle = haloColor;
+  ctx.lineWidth = 5;
   ctx.stroke();
-  ctx.lineWidth = 2.4;
+  ctx.lineWidth = 2.2;
   for (let i = 1; i < locus.length; i++) {
     ctx.beginPath();
     ctx.strokeStyle = locus[i].hex;
@@ -362,14 +371,14 @@ function drawSpectrumOverlay(ctx, spectrum, px, py, size, pad) {
   if (spectrum.purple_line) {
     const [a, b] = spectrum.purple_line;
     ctx.beginPath();
-    ctx.strokeStyle = withAlpha(resolveToken("--bg-elevated"), 0.92);
-    ctx.lineWidth = 5;
+    ctx.strokeStyle = haloColor;
+    ctx.lineWidth = 4.5;
     ctx.setLineDash([5, 4]);
     ctx.moveTo(px(a[0]), py(a[1]));
     ctx.lineTo(px(b[0]), py(b[1]));
     ctx.stroke();
     ctx.strokeStyle = "#c95cd6";
-    ctx.lineWidth = 1.8;
+    ctx.lineWidth = 1.6;
     ctx.stroke();
     ctx.setLineDash([]);
   }
@@ -401,17 +410,17 @@ function drawSpectrumOverlay(ctx, spectrum, px, py, size, pad) {
       let left =
         align === "right" ? anchorX - textWidth : align === "left" ? anchorX : anchorX - textWidth / 2;
       let top = anchorY - 5;
-      if (left < pad + 2) {
-        anchorX += pad + 2 - left;
-        left = pad + 2;
-      } else if (left + textWidth > size - pad - 2) {
-        anchorX -= left + textWidth - (size - pad - 2);
-        left = size - pad - 2 - textWidth;
+      if (left < pad.l + 2) {
+        anchorX += pad.l + 2 - left;
+        left = pad.l + 2;
+      } else if (left + textWidth > w - pad.r - 2) {
+        anchorX -= left + textWidth - (w - pad.r - 2);
+        left = w - pad.r - 2 - textWidth;
       }
-      if (top < 2) {
-        top = 2;
-      } else if (top + 10 > size - 2) {
-        top = size - 12;
+      if (top < 4) {
+        top = 4;
+      } else if (top + 10 > h - 4) {
+        top = h - 14;
       }
       const rect = {
         left: left - 2,
@@ -433,95 +442,130 @@ function drawSpectrumOverlay(ctx, spectrum, px, py, size, pad) {
     ctx.lineTo(selected.anchorX, selected.anchorY);
     ctx.stroke();
     ctx.textAlign = selected.align;
-    ctx.strokeStyle = withAlpha(resolveToken("--bg-elevated"), 0.96);
+    ctx.strokeStyle = haloColor;
     ctx.lineWidth = 3.2;
     ctx.strokeText(text, selected.anchorX, selected.anchorY);
     ctx.fillStyle = withAlpha(resolveToken("--label-2"), 0.92);
     ctx.fillText(text, selected.anchorX, selected.anchorY);
   }
 
-  // 白点标注与各图层共用同一套描边，避免在点云上失去可读性。
-  const wx = px(0.3127);
-  const wy = py(0.329);
-  ctx.beginPath();
-  ctx.fillStyle = withAlpha(resolveToken("--bg-elevated"), 0.96);
-  ctx.arc(wx, wy, 5.2, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.fillStyle = withAlpha(resolveToken("--label-2"), 0.95);
-  ctx.arc(wx, wy, 2.6, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.textAlign = "left";
-  ctx.font = "600 9px ui-monospace, monospace";
-  ctx.strokeStyle = withAlpha(resolveToken("--bg-elevated"), 0.96);
-  ctx.lineWidth = 3.2;
-  ctx.strokeText("D65", wx + 7, wy - 8);
-  ctx.fillStyle = withAlpha(resolveToken("--label-2"), 0.9);
-  ctx.fillText("D65", wx + 7, wy - 8);
+  // 白点标注：同时标出 D65（参考 RGB 白点）与 D50（ICC PCS 基准白点）
+  const whitePoints = [
+    { label: "D65", x: 0.3127, y: 0.329, dx: 7, dy: -8, kind: "circle" },
+    { label: "D50", x: 0.3457, y: 0.3585, dx: 7, dy: 9, kind: "cross" },
+  ];
+  for (const wp of whitePoints) {
+    const wx = px(wp.x);
+    const wy = py(wp.y);
+    if (wp.kind === "circle") {
+      ctx.beginPath();
+      ctx.fillStyle = haloColor;
+      ctx.arc(wx, wy, 4.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.strokeStyle = withAlpha(resolveToken("--label"), 0.9);
+      ctx.lineWidth = 1.4;
+      ctx.arc(wx, wy, 2.8, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = withAlpha(resolveToken("--orange"), 0.9);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(wx - 3.5, wy);
+      ctx.lineTo(wx + 3.5, wy);
+      ctx.moveTo(wx, wy - 3.5);
+      ctx.lineTo(wx, wy + 3.5);
+      ctx.stroke();
+    }
+    ctx.textAlign = "left";
+    ctx.font = "600 9px ui-monospace, monospace";
+    ctx.strokeStyle = haloColor;
+    ctx.lineWidth = 3;
+    ctx.strokeText(wp.label, wx + wp.dx, wy + wp.dy);
+    ctx.fillStyle = wp.kind === "cross" ? withAlpha(resolveToken("--orange"), 0.95) : withAlpha(resolveToken("--label-2"), 0.92);
+    ctx.fillText(wp.label, wx + wp.dx, wy + wp.dy);
+  }
   ctx.restore();
   return spectrumPoints;
 }
 
 /**
- * 绘制 CIE 1931 xy 色度图。
+ * 绘制 CIE 1931 xy 色度图（严格 1:1 等比居中，兼容矩形画布，杜绝拉伸变形）。
  * series: [{points: [[x,y]...], color, fill, hull, labPoints, alphaFn, pointSize}]
- *   - color 支持 hex / "var(--token)"（自动解析主题令牌真值）
- *   - hull: 凸包顶点在 points 中的索引（闭合轮廓，工艺色域边界）
- *   - labPoints: 与 points 等长对齐的 Lab 数组 → 采样点按 L* 真彩着色
- *   - alphaFn: (i) => alpha，用于 L* 切片淡出等逐点透明度
- * opts.spectrum: {locus: [{wavelength,x,y,hex}], purple_line: [[x,y],[x,y]]}
- *                来自 fetchSpectrum()；不传则只画网格与系列。
- *
- * 返回 {size, scale, toScreen(x,y)}：供调用方做 hover 最近邻命中测试。
- * 坐标系要点：xy 色度图必须等比（x/y 同一像素比例），否则马蹄形失真。
  */
 export function drawCie(canvas, series, opts = {}) {
-  const dpr = window.devicePixelRatio || 1;
-  const size = canvas.clientWidth || 400;
-  canvas.width = size * dpr;
-  canvas.height = size * dpr;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(240, Math.floor(canvas.clientWidth || 400));
+  const h = Math.max(220, Math.floor(canvas.clientHeight || w));
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
   const ctx = canvas.getContext("2d", bestCtxOptions());
-  ctx.scale(dpr, dpr);
-  ctx.clearRect(0, 0, size, size);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
 
-  const PAD = 14;
-  const X_MAX = 0.78;
-  const Y_MAX = 0.87;
-  // 统一比例尺：像素/色度单位，x 与 y 相同
-  const scale = (size - PAD * 2) / Y_MAX;
-  const px = (x) => PAD + x * scale;
-  const py = (y) => size - PAD - y * scale;
+  const pad = { l: 42, r: 16, t: 16, b: 36 };
+  const X_MAX = 0.8;
+  const Y_MAX = 0.9;
+  // 统一比例尺：x ∈ [0, 0.8], y ∈ [0, 0.9] 严格共享同一像素/色度单位，在矩形容器中居中绘制
+  const availW = Math.max(80, w - pad.l - pad.r);
+  const availH = Math.max(80, h - pad.t - pad.b);
+  const scale = Math.min(availW / X_MAX, availH / Y_MAX);
+  const plotW = X_MAX * scale;
+  const plotH = Y_MAX * scale;
+  const originX = pad.l + (availW - plotW) / 2;
+  const originY = pad.t + (availH - plotH) / 2 + plotH;
+  const px = (x) => originX + x * scale;
+  const py = (y) => originY - y * scale;
 
-  // 网格 + 坐标刻度（颜色随主题令牌，切换主题重绘后自动跟随）
-  ctx.strokeStyle = withAlpha(resolveToken("--label-3"), 0.18);
-  ctx.fillStyle = withAlpha(resolveToken("--label-2"), 0.8);
-  ctx.font = "10px -apple-system, sans-serif";
+  // 网格 + 完整 0.0..0.8 / 0.0..0.9 坐标刻度
+  ctx.strokeStyle = withAlpha(resolveToken("--label-3"), 0.2);
+  ctx.fillStyle = withAlpha(resolveToken("--label-2"), 0.85);
+  ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
   ctx.lineWidth = 1;
-  for (let t = 0.1; t < 0.86; t += 0.1) {
-    const v = Math.round(t * 10) / 10;
+  for (let i = 0; i <= 8; i++) {
+    const v = i / 10;
+    const sx = px(v);
     ctx.beginPath();
-    ctx.moveTo(px(v), py(0));
-    ctx.lineTo(px(v), py(Y_MAX));
+    ctx.moveTo(sx, py(0));
+    ctx.lineTo(sx, py(Y_MAX));
     ctx.stroke();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillText(v.toFixed(1), sx, originY + 5);
+  }
+  for (let i = 0; i <= 9; i++) {
+    const v = i / 10;
+    const sy = py(v);
     ctx.beginPath();
-    ctx.moveTo(px(0), py(v));
-    ctx.lineTo(px(X_MAX), py(v));
+    ctx.moveTo(px(0), sy);
+    ctx.lineTo(px(X_MAX), sy);
     ctx.stroke();
-    ctx.fillText(v.toFixed(1), px(v) - 8, size - 4);
-    ctx.fillText(v.toFixed(1), 4, py(v) + 3);
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText(v.toFixed(1), originX - 6, sy);
   }
 
-  // 白点 D65
+  // 完整四边封闭坐标框与轴标题
+  ctx.strokeStyle = withAlpha(resolveToken("--label-3"), 0.48);
+  ctx.strokeRect(originX, py(Y_MAX), plotW, plotH);
+
   ctx.fillStyle = withAlpha(resolveToken("--label-2"), 0.9);
-  ctx.beginPath();
-  ctx.arc(px(0.3127), py(0.329), 3, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.font = "10.5px system-ui, -apple-system, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "bottom";
+  ctx.fillText("CIE 1931 x（2° · D50 PCS → Bradford D65）", originX + plotW / 2, h - 2);
+  ctx.save();
+  ctx.translate(12, originY - plotH / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  ctx.fillText("CIE 1931 y", 0, 0);
+  ctx.restore();
 
   // 系列（色域多边形 / 凸包 / 点集）
   for (const s of series) {
     if (!s.points || !s.points.length) continue;
-    const solid = withAlpha(s.color, 1); // 解析 var() 令牌为真实颜色（canvas 不识别 CSS 变量）
-    // 凸包轮廓（工艺色域边界，绘制在点云之下）
+    const solid = withAlpha(s.color, 1);
     if (s.hull && s.hull.length >= 3) {
       ctx.beginPath();
       s.hull.forEach((idx, i) => {
@@ -545,7 +589,6 @@ export function drawCie(canvas, series, opts = {}) {
       ctx.lineWidth = 1.6;
       ctx.stroke();
     } else if (!s.hidePoints && s.labPoints && s.labPoints.length === s.points.length) {
-      // L* 真彩点云（数据即色）：支持逐点 alpha（L* 切片淡出）
       const r = s.pointSize ?? 1.8;
       for (let i = 0; i < s.points.length; i++) {
         const alpha = s.alphaFn ? s.alphaFn(i) : (s.pointAlpha ?? 0.85);
@@ -580,10 +623,10 @@ export function drawCie(canvas, series, opts = {}) {
     ctx.stroke();
   }
 
-  // 光谱轨迹最后绘制，确保不会被填充色域或点云遮住；标注带背景描边与碰撞避让。
-  const spectrumPoints = drawSpectrumOverlay(ctx, opts.spectrum, px, py, size, PAD);
+  // 光谱轨迹置顶绘制，带背景描边与碰撞避让。
+  const spectrumPoints = drawSpectrumOverlay(ctx, opts.spectrum, px, py, w, h, pad);
 
-  return { size, scale, spectrumPoints, toScreen: (x, y) => [px(x), py(y)] };
+  return { size: Math.min(w, h), width: w, height: h, scale, spectrumPoints, toScreen: (x, y) => [px(x), py(y)] };
 }
 
 /* ---------- 模态（Esc / 焦点圈闭 / 焦点还原 / aria） ---------- */

@@ -174,12 +174,33 @@ def _replace_with_retry(src: Path, dst: Path) -> None:
 
 
 class JsonStore:
-    """单文件 JSON 键值存储（原子写入，进程内+跨进程双层互斥，带 mtime 缓存）。"""
+    """单文件 JSON 键值存储（原子写入，进程内+跨进程双层互斥，带 mtime 缓存）。
 
-    def __init__(self, path: Path) -> None:
-        self._path = Path(path)
-        self._resolved = self._path.resolve()
-        self._lock = _lock_for(self._path)
+    支持固定 ``Path`` 或返回 ``Path`` 的零参工厂函数（用于跟随 ``COLORFORGE_DATA_DIR`` 运行期动态重定向）。
+    """
+
+    def __init__(self, path: Path | Callable[[], Path]) -> None:
+        if callable(path):
+            self._path_fn: Callable[[], Path] | None = path
+            self._fixed_path: Path | None = None
+        else:
+            self._path_fn = None
+            self._fixed_path = Path(path)
+
+    @property
+    def _path(self) -> Path:
+        if self._path_fn is not None:
+            return Path(self._path_fn())
+        assert self._fixed_path is not None
+        return self._fixed_path
+
+    @property
+    def _resolved(self) -> Path:
+        return self._path.resolve()
+
+    @property
+    def _lock(self) -> threading.RLock:
+        return _lock_for(self._path)
 
     @contextlib.contextmanager
     def _write_guard(self) -> Iterator[None]:

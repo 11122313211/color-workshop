@@ -25,14 +25,14 @@ from collections import OrderedDict
 from datetime import datetime
 from typing import Callable
 
-import colour
 import numpy as np
 from PIL import Image, ImageCms
 
+from ..algorithms._deps import get_colour
 from ..algorithms.core import delta_e, delta_e_batch
 from .filedb import JsonStore
 from .icc.eval import InterpolationMethod, evict_evaluator_cache, get_evaluator
-from .processes import DATA_DIR, SPACE_CHANNELS
+from .processes import SPACE_CHANNELS, get_data_dir
 
 # 每通道名（配方展示）
 CHANNEL_NAMES = {4: ["C", "M", "Y", "K"], 3: ["R", "G", "B"], 1: ["K"]}
@@ -60,7 +60,7 @@ _luts: OrderedDict[str, tuple[np.ndarray, np.ndarray]] = OrderedDict()
 _interps: OrderedDict[str, Callable] = OrderedDict()
 _UNIT_OFFSETS: dict[int, np.ndarray] = {}
 
-_D50_ILLUMINANT = colour.CCS_ILLUMINANTS["CIE 1931 2 Degree Standard Observer"]["D50"]
+_D50_ILLUMINANT = None
 _BRADFORD_D50_TO_D65 = np.array(
     [
         [0.9555766, -0.0230393, 0.0631636],
@@ -460,6 +460,10 @@ def forward_query(
 
 def _lab_to_hex(lab) -> str:
     """Lab（D50 PCS）→ sRGB hex（Bradford 线性矩阵色适应 D50→D65），用于前端色块。"""
+    global _D50_ILLUMINANT
+    colour = get_colour()
+    if _D50_ILLUMINANT is None:
+        _D50_ILLUMINANT = colour.CCS_ILLUMINANTS["CIE 1931 2 Degree Standard Observer"]["D50"]
     xyz_d50 = np.asarray(colour.Lab_to_XYZ(np.asarray(lab, dtype=np.float64), illuminant=_D50_ILLUMINANT))
     xyz_d65 = _BRADFORD_D50_TO_D65 @ xyz_d50
     rgb = np.clip(colour.XYZ_to_sRGB(xyz_d65) * 255, 0, 255).round().astype(int)
@@ -510,7 +514,7 @@ class RecipeStore:
     """配方历史记录存储（data/recipes.json）。"""
 
     def __init__(self) -> None:
-        self._store = JsonStore(DATA_DIR / "recipes.json")
+        self._store = JsonStore(lambda: get_data_dir() / "recipes.json")
 
     def _build_doc(self, process_doc: dict, result: dict, label: str = "") -> dict:
         rid = uuid.uuid4().hex[:12]

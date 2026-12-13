@@ -22,25 +22,11 @@ import math
 from dataclasses import dataclass
 from typing import Any, Final
 
-import colour
 import numpy as np
-from colour.appearance import (
-    CAM16_to_XYZ,
-    CAM_Specification_CAM16,
-    VIEWING_CONDITIONS_CAM16,
-    XYZ_to_CAM16,
-)
-from colour.models import (
-    CAM16UCS_to_JMh_CAM16,
-    JMh_CAM16_to_CAM16UCS,
-    Jzazbz_to_XYZ,
-    Oklab_to_XYZ,
-    XYZ_to_Jzazbz,
-    XYZ_to_Oklab,
-)
 
 from ..services.icc.eval import ICC_D50_XYZ, lab_to_xyz_d50, xyz_to_lab_d50
 from ..services.icc.hdr import pq_eotf
+from ._deps import get_colour
 
 __all__ = [
     "ViewingCondition",
@@ -148,7 +134,7 @@ class ViewingCondition:
 
     @property
     def colour_surround(self):
-        return VIEWING_CONDITIONS_CAM16[self.surround]
+        return get_colour().appearance.VIEWING_CONDITIONS_CAM16[self.surround]
 
     def with_white_xyz(self, white_xyz: tuple[float, float, float], *, name: str | None = None) -> "ViewingCondition":
         """在保持照度/背景/环绕条件下替换为实测纸白或媒体白点。"""
@@ -382,6 +368,7 @@ def rgb_to_xyz100(
     返回:
         ``(xyz100, native_illuminant_name)``，其中 ``prophoto`` 为 D50，其余为 D65。
     """
+    colour = get_colour()
     arr = np.asarray(rgb, dtype=np.float64)
     key = space.strip().lower()
     if key == "pq-rec2020":
@@ -418,6 +405,7 @@ def xyz100_to_rgb(
     clip: bool = True,
 ) -> np.ndarray:
     """将对应原白点下的 CIE XYZ（Y=100 标度）转换为标准 RGB（0–1 浮点）。"""
+    colour = get_colour()
     arr = np.asarray(xyz100, dtype=np.float64) / 100.0
     key = space.strip().lower()
     if key == "srgb":
@@ -446,12 +434,13 @@ def xyz_to_cam16(
         ``J``（明度）、``C``（彩度）、``h``（色相角 0–360°）、``Q``（亮度）、
         ``M``（视彩度）、``s``（饱和度）、``J_prime`` / ``a_prime`` / ``b_prime``（CAM16-UCS）。
     """
+    colour = get_colour()
     cond = resolve_viewing_condition(vc)
     arr = np.asarray(xyz100, dtype=np.float64)
     orig_shape = arr.shape[:-1]
     flat = np.maximum(arr.reshape(-1, 3), 0.0)
 
-    spec = XYZ_to_CAM16(
+    spec = colour.appearance.XYZ_to_CAM16(
         flat,
         cond.white_xyz_array,
         cond.adapting_luminance,
@@ -467,7 +456,7 @@ def xyz_to_cam16(
     s = np.nan_to_num(np.asarray(spec.s, dtype=np.float64), nan=0.0)
 
     jmh = np.stack([J, M, h], axis=-1)
-    ucs = np.nan_to_num(np.asarray(JMh_CAM16_to_CAM16UCS(jmh), dtype=np.float64), nan=0.0)
+    ucs = np.nan_to_num(np.asarray(colour.models.JMh_CAM16_to_CAM16UCS(jmh), dtype=np.float64), nan=0.0)
     ucs_shaped = ucs.reshape(*orig_shape, 3)
 
     return {
@@ -502,12 +491,13 @@ def cam16_jmh_to_xyz(
     orig_shape = arr.shape[:-1]
     flat = arr.reshape(-1, 3)
 
+    colour = get_colour()
     J = np.clip(flat[:, 0], 0.0, 200.0)
     M = np.maximum(flat[:, 1], 0.0)
     h = np.mod(flat[:, 2], 360.0)
-    spec = CAM_Specification_CAM16(J=J, M=M, h=h)
+    spec = colour.appearance.CAM_Specification_CAM16(J=J, M=M, h=h)
     xyz = np.asarray(
-        CAM16_to_XYZ(
+        colour.appearance.CAM16_to_XYZ(
             spec,
             cond.white_xyz_array,
             cond.adapting_luminance,
@@ -526,13 +516,14 @@ def cam16_ucs_to_xyz(
     vc: str | dict[str, Any] | ViewingCondition = "print_booth_d50",
 ) -> np.ndarray:
     """CAM16-UCS ``(J', a', b')`` → CIE XYZ（Y=100 标度）。"""
+    colour = get_colour()
     arr = np.asarray(jab_ucs, dtype=np.float64)
     orig_shape = arr.shape[:-1]
     flat = arr.reshape(-1, 3)
     # 防止负 J' 导致奇异
     safe = flat.copy()
     safe[:, 0] = np.maximum(safe[:, 0], 0.0)
-    jmh = np.asarray(CAM16UCS_to_JMh_CAM16(safe), dtype=np.float64)
+    jmh = np.asarray(colour.models.CAM16UCS_to_JMh_CAM16(safe), dtype=np.float64)
     return cam16_jmh_to_xyz(jmh, vc).reshape(*orig_shape, 3)
 
 
@@ -610,7 +601,7 @@ def xyz_to_jzazbz(
     arr = np.maximum(np.asarray(xyz_d65, dtype=np.float64), 0.0)
     if not input_is_absolute:
         arr = arr * (float(reference_white_nits) / 100.0)
-    return np.asarray(XYZ_to_Jzazbz(arr), dtype=np.float64)
+    return np.asarray(get_colour().models.XYZ_to_Jzazbz(arr), dtype=np.float64)
 
 
 def jzazbz_to_xyz(
@@ -621,7 +612,7 @@ def jzazbz_to_xyz(
 ) -> np.ndarray:
     """JzAzBz → CIE XYZ（D65，默认返回 Y=100 相对标度，或 ``output_is_absolute=True`` 返回 cd/m²）。"""
     arr = np.asarray(jzazbz, dtype=np.float64)
-    xyz_abs = np.asarray(Jzazbz_to_XYZ(arr), dtype=np.float64)
+    xyz_abs = np.asarray(get_colour().models.Jzazbz_to_XYZ(arr), dtype=np.float64)
     if output_is_absolute:
         return xyz_abs
     return xyz_abs * (100.0 / float(reference_white_nits))
@@ -696,10 +687,10 @@ def hdr_to_sdr_rolloff_jzazbz(
 def xyz_d65_to_oklab(xyz100_d65: np.ndarray) -> np.ndarray:
     """CIE XYZ（D65，Y=100 标度）→ Oklab ``(L ∈ [0,1], a, b)``。"""
     arr = np.maximum(np.asarray(xyz100_d65, dtype=np.float64), 0.0) / 100.0
-    return np.asarray(XYZ_to_Oklab(arr), dtype=np.float64)
+    return np.asarray(get_colour().models.XYZ_to_Oklab(arr), dtype=np.float64)
 
 
 def oklab_to_xyz_d65(oklab: np.ndarray) -> np.ndarray:
     """Oklab ``(L, a, b)`` → CIE XYZ（D65，Y=100 标度）。"""
     arr = np.asarray(oklab, dtype=np.float64)
-    return np.asarray(Oklab_to_XYZ(arr), dtype=np.float64) * 100.0
+    return np.asarray(get_colour().models.Oklab_to_XYZ(arr), dtype=np.float64) * 100.0

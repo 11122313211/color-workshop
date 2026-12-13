@@ -75,6 +75,7 @@ export async function renderFlywheelView(stage, leftPanel, ctx) {
   let cgatsFilename = "";
   let selectedHistVer = null;
   let selectedPatchLabel = null;
+  let tviMode = "transfer"; // "transfer" (45° 有效网点) | "delta" (ΔTVI 扩大曲线)
   let form = {
     session_id: "",
     residual_mode: "gpr",
@@ -377,8 +378,8 @@ export async function renderFlywheelView(stage, leftPanel, ctx) {
 
     const active = Boolean(fwDoc?.active);
     const m = fwDoc?.metrics || {};
-    const stairH = getSavedHeight("cw.fw.stairH", 220, 180, 420);
-    const tviH = getSavedHeight("cw.fw.tviH", 220, 180, 420);
+    const stairH = getSavedHeight("cw.fw.stairH", 270, 200, 440);
+    const tviH = getSavedHeight("cw.fw.tviH", 270, 200, 440);
 
     if (!active) {
       stage.innerHTML = `
@@ -440,19 +441,33 @@ export async function renderFlywheelView(stage, leftPanel, ctx) {
         <div class="grid-4">
           <div class="kpi"><div class="kpi-label">纯 ICC 误差</div><div class="kpi-val">ΔE ${m.pure_icc_mean_de00 ?? "—"}</div><div class="kpi-sub">P95 ${m.pure_icc_p95_de00 ?? "—"}</div></div>
           <div class="kpi"><div class="kpi-label">飞轮校准后</div><div class="kpi-val" style="color:var(--green)">ΔE ${m.after_flywheel_mean_de00 ?? "—"}</div><div class="kpi-sub">P95 ${m.after_flywheel_p95_de00 ?? "—"}</div></div>
-          <div class="kpi"><div class="kpi-label">LOOCV 留一 RMSE</div><div class="kpi-val">${m.residual_loocv_rmse ?? "—"}</div><div class="kpi-sub">${esc(fwDoc.residual?.reason || "交叉验证已通过")}</div></div>
+          <div class="kpi"><div class="kpi-label">LOOCV 留一验证</div><div class="kpi-val">${m.residual_loocv_mean_de00 != null ? `ΔE₀₀ ${m.residual_loocv_mean_de00}` : m.residual_loocv_rmse != null ? `RMSE ${m.residual_loocv_rmse}` : "—"}</div><div class="kpi-sub">${m.residual_loocv_rmse != null ? `Lab 分量 RMSE ${m.residual_loocv_rmse} · ` : ""}${esc(fwDoc.residual?.reason || "交叉验证已通过")}</div></div>
           <div class="kpi"><div class="kpi-label">SCCA 纸白偏移</div><div class="kpi-val">${fwDoc.scca?.white_shift_de00 != null ? `ΔE ${fwDoc.scca.white_shift_de00}` : "—"}</div><div class="kpi-sub">黑位锚点 ${esc(fwDoc.scca?.black_source || "—")}</div></div>
         </div>
       </div>
 
-      <div class="grid-2">
+      <div class="grid-2 fw-charts-grid">
         <div class="card chart-resize-wrap">
-          <div class="card-head"><div class="card-title">三层误差阶梯收敛图</div></div>
+          <div class="card-head">
+            <div>
+              <div class="card-title">三层误差阶梯收敛图</div>
+              <div class="card-sub">含 ΔE₀₀ = 2.0 / 1.0 行业门禁、P95 分位与 LOOCV 留一验证</div>
+            </div>
+          </div>
           <canvas id="fw-stair-canvas" style="width:100%;height:${stairH}px;display:block"></canvas>
           <div class="chart-resizer-y" id="fw-stair-resizer" title="拖拽调整图表高度（双击恢复默认）"></div>
         </div>
         <div class="card chart-resize-wrap">
-          <div class="card-head"><div class="card-title">Layer 2 · 1D 通道有效网点（TVI）</div></div>
+          <div class="card-head">
+            <div>
+              <div class="card-title">Layer 2 · 1D 通道阶调特性（TVI）</div>
+              <div class="card-sub">${tviMode === "delta" ? "相对基准 ICC 阶调偏移 Δφ（含 ISO 12647-2 ±4% 公差带）" : "1:1 等比真 45° 等效 ICC 输入传递曲线 φ(x)"}</div>
+            </div>
+            <div class="seg seg-compact" id="fw-tvi-mode">
+              <button type="button" data-tvi-mode="transfer" class="${tviMode === "transfer" ? "active" : ""}">传递 φ(x)</button>
+              <button type="button" data-tvi-mode="delta" class="${tviMode === "delta" ? "active" : ""}">偏移 Δφ</button>
+            </div>
+          </div>
           <canvas id="fw-tvi-canvas" style="width:100%;height:${tviH}px;display:block"></canvas>
           <div class="chart-resizer-y" id="fw-tvi-resizer" title="拖拽调整图表高度（双击恢复默认）"></div>
         </div>
@@ -495,22 +510,28 @@ export async function renderFlywheelView(stage, leftPanel, ctx) {
       disposers.push(observeRedraw(cStair, drawStair));
       bindChartHeightResizer(stage.querySelector("#fw-stair-resizer"), cStair, {
         storageKey: "cw.fw.stairH",
-        def: 220,
-        min: 180,
-        max: 420,
+        def: 270,
+        min: 200,
+        max: 440,
         onHeightChange: drawStair,
       });
     }
     if (cTvi) {
-      const drawTvi = () => drawTviCurvesChart(cTvi, fwDoc.curves_1d);
+      const drawTvi = () => drawTviCurvesChart(cTvi, fwDoc.curves_1d, { mode: tviMode });
       drawTvi();
       disposers.push(observeRedraw(cTvi, drawTvi));
       bindChartHeightResizer(stage.querySelector("#fw-tvi-resizer"), cTvi, {
         storageKey: "cw.fw.tviH",
-        def: 220,
-        min: 180,
-        max: 420,
+        def: 270,
+        min: 200,
+        max: 440,
         onHeightChange: drawTvi,
+      });
+      stage.querySelector("#fw-tvi-mode")?.addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-tvi-mode]");
+        if (!btn || btn.dataset.tviMode === tviMode) return;
+        tviMode = btn.dataset.tviMode;
+        renderStage();
       });
     }
 

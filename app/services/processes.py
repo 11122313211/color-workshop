@@ -23,6 +23,7 @@ import numpy as np
 from PIL import ImageCms
 
 from ..algorithms.core import _rgb_cube_surface_mesh, _signed_mesh_volume, xy_to_uv_prime, xyz_to_uv_prime
+from ..config import resolve_data_dir
 from .filedb import JsonStore, MAINTENANCE_LOCK
 from .icc import IccInspectError, get_evaluator, inspect_and_validate, parse_header
 
@@ -30,13 +31,19 @@ from .icc import IccInspectError, get_evaluator, inspect_and_validate, parse_hea
 class ProcessArchivedError(Exception):
     """尝试对已归档工艺执行只读门禁拒绝的写操作。"""
 
-# 数据目录：可用环境变量 COLORFORGE_DATA_DIR 重定向（测试隔离用）
-DATA_DIR = Path(
-    os.environ.get(
-        "COLORFORGE_DATA_DIR",
-        str(Path(__file__).resolve().parents[2] / "data"),
-    )
-)
+
+def get_data_dir(override: str | Path | None = None) -> Path:
+    """动态解析当前运行时数据目录（显式覆盖 > COLORFORGE_DATA_DIR > 仓库 data/）。"""
+    return resolve_data_dir(override)
+
+
+def get_profile_dir(data_dir: str | Path | None = None) -> Path:
+    """动态解析工艺 ICC 落盘目录。"""
+    return get_data_dir(data_dir) / "processes"
+
+
+# 兼容常量：保留模块导入期快照，供既有外部调用与测试断言读取；内部写/读路径均走动态解析
+DATA_DIR = get_data_dir()
 PROFILE_DIR = DATA_DIR / "processes"
 
 # 设备类签名 -> 中文说明（ICC 头部 device class）
@@ -78,9 +85,15 @@ def detect_device_space(icc: bytes) -> str:
 class ProcessStore:
     """工艺存储：ICC 文件 + 元数据注册表。"""
 
-    def __init__(self) -> None:
-        self._store = JsonStore(DATA_DIR / "processes.json")
-        PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    def __init__(self, data_dir: str | Path | None = None) -> None:
+        self._data_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else None
+        if self._data_dir is not None:
+            self._store = JsonStore(self._data_dir / "processes.json")
+        else:
+            self._store = JsonStore(lambda: get_data_dir() / "processes.json")
+
+    def _profile_dir(self) -> Path:
+        return get_profile_dir(self._data_dir)
 
     # -- 元数据 ---------------------------------------------------------
 
@@ -159,8 +172,9 @@ class ProcessStore:
             "archived_by": "",
         }
         with MAINTENANCE_LOCK:
-            PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-            (PROFILE_DIR / icc_file).write_bytes(icc_bytes)
+            pdir = self._profile_dir()
+            pdir.mkdir(parents=True, exist_ok=True)
+            (pdir / icc_file).write_bytes(icc_bytes)
             self._store.put(pid, doc)
         return self._with_defaults(doc)
 
@@ -256,7 +270,7 @@ class ProcessStore:
             icc_name = Path(str(doc.get("icc_file") or "")).name
             if icc_name:
                 try:
-                    (PROFILE_DIR / icc_name).unlink(missing_ok=True)
+                    (self._profile_dir() / icc_name).unlink(missing_ok=True)
                 except OSError:
                     pass
             self._evict_sha_if_unused(str(doc.get("icc_sha256") or ""))
@@ -336,8 +350,9 @@ class ProcessStore:
             if not icc_name:
                 icc_name = f"{pid}.icc"
                 doc["icc_file"] = icc_name
-            PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-            (PROFILE_DIR / icc_name).write_bytes(icc_bytes)
+            pdir = self._profile_dir()
+            pdir.mkdir(parents=True, exist_ok=True)
+            (pdir / icc_name).write_bytes(icc_bytes)
             doc.update(
                 {
                     "icc_original_name": clean_name or doc.get("icc_original_name") or icc_name,
@@ -358,7 +373,7 @@ class ProcessStore:
         icc_name = Path(str(doc.get("icc_file") or "")).name
         if not icc_name:
             raise FileNotFoundError(f"工艺 {pid} 缺少 ICC 文件名")
-        return (PROFILE_DIR / icc_name).read_bytes()
+        return (self._profile_dir() / icc_name).read_bytes()
 
 
 # ---------------------------------------------------------------------------
@@ -391,16 +406,39 @@ _REFERENCE_GAMUTS_UV: dict[str, np.ndarray] = {
 
 
 def _sample_cmyk_boundary(k: int = 9) -> np.ndarray:
-    """对 4D CMYK 超立方体的 8 个外边界超面采样（至少一通道为 0 或 1），共 8*k³ 点。"""
-    axes = np.linspace(0.0, 1.0, k, dtype=np.float64)
+    """对 4D CMYK 超立方体的全部 24 个 2D 外表面（高密）+ 8 个 3D 超面（补脊）采样。
+
+    仅用稀疏 3D 超面采样会在高纬度（接近白点 L*=100）留下大片角向空洞，使极区 SMGBD 扇区
+    误拾取内点形成深坑；用 24 个 2D 外表面高密网格覆盖可彻底消除极区空洞与自交毛刺。
+    """
+    n2 = max(17, min(27, k * 2 + 7))
+    t2 = np.linspace(0.0, 1.0, n2, dtype=np.float64)
+    u2, v2 = np.meshgrid(t2, t2, indexing="ij")
+    uf, vf = u2.ravel(), v2.ravel()
+    m2 = len(uf)
+    faces: list[np.ndarray] = []
+    for c1 in range(4):
+        for c2 in range(c1 + 1, 4):
+            other = [c for c in range(4) if c not in (c1, c2)]
+            for val1 in (0.0, 1.0):
+                for val2 in (0.0, 1.0):
+                    arr = np.empty((m2, 4), dtype=np.float64)
+                    arr[:, c1] = val1
+                    arr[:, c2] = val2
+                    arr[:, other[0]] = uf
+                    arr[:, other[1]] = vf
+                    faces.append(arr)
+
+    # 补充 8 个 3D 超面粗网，确保非 2D 边界棱脊上的极值点同样被捕获
+    k3 = max(5, min(k, 7))
+    axes = np.linspace(0.0, 1.0, k3, dtype=np.float64)
     g0, g1, g2 = np.meshgrid(axes, axes, axes, indexing="ij")
     tri = np.stack([g0.ravel(), g1.ravel(), g2.ravel()], axis=1)
-    n = len(tri)
-    faces: list[np.ndarray] = []
+    n3 = len(tri)
     for fixed_ch in range(4):
         other = [c for c in range(4) if c != fixed_ch]
         for fixed_val in (0.0, 1.0):
-            pts = np.empty((n, 4), dtype=np.float64)
+            pts = np.empty((n3, 4), dtype=np.float64)
             pts[:, fixed_ch] = fixed_val
             for idx, ch in enumerate(other):
                 pts[:, ch] = tri[:, idx]
@@ -411,22 +449,25 @@ def _sample_cmyk_boundary(k: int = 9) -> np.ndarray:
 def build_smgbd_surface(
     boundary_labs: np.ndarray,
     *,
-    n_alpha: int = 24,
-    n_theta: int = 16,
+    n_alpha: int = 36,
+    n_theta: int = 18,
 ) -> dict | None:
-    """Morovič 分段极大值非凸 3D 色域边界描述子（SMGBD，水密三角网格 + 精确非凸体积）。
+    """Morovič 分段极大值非凸 3D 色域边界描述子（SMGBD，水密平滑三角网格 + 精确非凸体积）。
 
     参数:
         boundary_labs: 色域外边界 Lab 采样点集 ``(M, 3)``。
-        n_alpha: 色相角 α ∈ [0, 2π) 划分扇区数（默认 24 = 15°/扇区）。
-        n_theta: 仰角 θ ∈ [-π/2, π/2] 划分扇区数（默认 16 = 11.25°/扇区）。
+        n_alpha: 色相角 α ∈ [0, 2π) 划分扇区数（默认 36 = 10°/扇区）。
+        n_theta: 仰角 θ ∈ [-π/2, π/2] 划分扇区数（默认 18 = 10°/扇区）。
     """
     pts = np.asarray(boundary_labs, dtype=np.float64).reshape(-1, 3)
     pts = pts[np.isfinite(pts).all(axis=1)]
     if len(pts) < 16:
         return None
 
-    center = np.mean(pts, axis=0)
+    south_pole = pts[int(np.argmin(pts[:, 0]))]
+    north_pole = pts[int(np.argmax(pts[:, 0]))]
+    # 遵循 Morovič SMGBD 规范：以黑白轴中点为星形中心，避免 4D 暗部超面把中心拉偏至 L*≈36 造成极区凹坑
+    center = 0.5 * (north_pole + south_pole)
     delta = pts - center[None, :]
     r = np.linalg.norm(delta, axis=1)
     chroma = np.hypot(delta[:, 1], delta[:, 2])
@@ -450,18 +491,57 @@ def build_smgbd_surface(
     if not filled.any():
         return None
 
-    # 填补极少数空扇区（按环形 (theta, alpha) 最近邻平滑插补，确保水密闭合）
-    if not filled.all():
-        fj, fi = np.where(filled)
-        ej, ei = np.where(~filled)
-        for j, i in zip(ej, ei):
-            dj = np.abs(fj - j)
-            di = np.minimum(np.abs(fi - i), n_alpha - np.abs(fi - i))
-            nearest = int(np.argmin(dj * dj + di * di))
-            grid_pts[j, i] = grid_pts[fj[nearest], fi[nearest]]
+    # 1) 对空扇区按环形 (theta, alpha) 邻域迭代球面半径插补，避免直接复制远端顶点引起折叠
+    r_grid = best_r.copy()
+    valid = filled.copy()
+    for _ in range(max(n_theta, n_alpha)):
+        if valid.all():
+            break
+        new_r = r_grid.copy()
+        new_v = valid.copy()
+        for j in range(n_theta):
+            for i in range(n_alpha):
+                if valid[j, i]:
+                    continue
+                nbrs = []
+                for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    jj = j + dj
+                    ii = (i + di) % n_alpha
+                    if 0 <= jj < n_theta and valid[jj, ii]:
+                        nbrs.append(r_grid[jj, ii])
+                if nbrs:
+                    new_r[j, i] = float(np.mean(nbrs))
+                    new_v[j, i] = True
+        r_grid, valid = new_r, new_v
 
-    south_pole = pts[int(np.argmin(pts[:, 0]))]
-    north_pole = pts[int(np.argmax(pts[:, 0]))]
+    # 2) 剔除仅误拾取内部点的孤立深坑毛刺（r 显著低于 8 邻域中位数时以球面平滑插补修复）
+    for _ in range(3):
+        for j in range(n_theta):
+            for i in range(n_alpha):
+                nbrs = []
+                for dj in (-1, 0, 1):
+                    for di in (-1, 0, 1):
+                        if dj == 0 and di == 0:
+                            continue
+                        jj = j + dj
+                        ii = (i + di) % n_alpha
+                        if 0 <= jj < n_theta:
+                            nbrs.append(r_grid[jj, ii])
+                med = float(np.median(nbrs))
+                if r_grid[j, i] < 0.78 * med:
+                    r_grid[j, i] = med
+                    filled[j, i] = False
+
+    # 空扇区与修复扇区沿扇区中心方向重建平滑星形顶点，保留真实外表面扇区的精确测量顶点
+    th_centers = -0.5 * np.pi + (np.arange(n_theta, dtype=np.float64) + 0.5) * (np.pi / n_theta)
+    al_centers = (np.arange(n_alpha, dtype=np.float64) + 0.5) * (2.0 * np.pi / n_alpha)
+    for j in range(n_theta):
+        ct, st = float(np.cos(th_centers[j])), float(np.sin(th_centers[j]))
+        for i in range(n_alpha):
+            if not filled[j, i]:
+                ca, sa = float(np.cos(al_centers[i])), float(np.sin(al_centers[i]))
+                rr = float(r_grid[j, i])
+                grid_pts[j, i] = center + np.array([rr * st, rr * ct * ca, rr * ct * sa], dtype=np.float64)
 
     verts = np.vstack([
         grid_pts.reshape(n_theta * n_alpha, 3),
@@ -570,7 +650,7 @@ def sample_process_gamut(process: dict, levels: int = 6, intent: str = "relative
     from PIL import Image, ImageCms
 
     icc_name = Path(str(process.get("icc_file") or "")).name
-    icc_bytes = (PROFILE_DIR / icc_name).read_bytes()
+    icc_bytes = (get_profile_dir() / icc_name).read_bytes()
     channels = process["icc_meta"]["channels"]
 
     axes = np.linspace(0.0, 1.0, levels)
@@ -729,7 +809,7 @@ def sample_process_gamut(process: dict, levels: int = 6, intent: str = "relative
             elif channels == 4:
                 bnd_pts = _sample_cmyk_boundary(k=min(max(levels + 2, 7), 9))
                 bnd_labs = eval_fn(bnd_pts)
-                smgbd = build_smgbd_surface(bnd_labs, n_alpha=24, n_theta=16)
+                smgbd = build_smgbd_surface(bnd_labs, n_alpha=36, n_theta=18)
                 if smgbd is not None:
                     surface_nonconvex = smgbd
                     volume_lab_nonconvex = float(smgbd["volume_lab"])
