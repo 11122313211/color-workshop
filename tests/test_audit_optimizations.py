@@ -402,8 +402,8 @@ def test_frontend_audit_fixes_static():
 
     float_w = (root / "js" / "float-widget.js").read_text(encoding="utf-8")
     assert "is-floating" in float_w
-    assert "dock-widget-resizer" in float_w
-    assert "float-pill" in float_w
+    assert "dock-resize" in float_w
+    assert "wb-float-tray" in float_w
 
     inspector = (root / "js" / "inspector.js").read_text(encoding="utf-8")
     assert "createDockableWidget" in inspector
