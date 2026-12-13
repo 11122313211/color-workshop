@@ -1,4 +1,4 @@
-/* 图标库：SF Symbols 风格线性 SVG（stroke currentColor） */
+/* 图标库：高精密仪器风格线性 SVG（stroke currentColor） */
 
 const PATHS = {
   wand: '<path d="M15 4V2M15 8v-2M11 6h2M17 6h2M6.5 6.5 3 10l4 4 8.5-8.5z"/><path d="m19 14-6 6M17.5 15.5 18 17M14 14.5 15.5 16M21 17l-1 1"/>',
@@ -29,6 +29,15 @@ const PATHS = {
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
   chart: '<path d="M3 3v18h18"/><path d="m6 15 4-5 3.5 3L19 7"/>',
   compare: '<rect x="3" y="5" width="7" height="14" rx="1.5"/><rect x="14" y="5" width="7" height="14" rx="1.5"/>',
+  activity: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+  panelLeft: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  panelRight: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
+  popout: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>',
+  dock: '<path d="M10 14H4v6M4 20l9-9"/><rect x="4" y="4" width="16" height="16" rx="2"/>',
+  minimize: '<path d="M5 12h14"/>',
+  monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+  layers: '<path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/>',
+  cube: '<path d="M12 3 4 7.5v9L12 21l8-4.5v-9z"/><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/>',
 };
 
 export function icon(name) {

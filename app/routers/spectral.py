@@ -15,12 +15,41 @@ from ..models.schemas import (
     SpectralMetamerismRequest,
     SpectralMetamerismResponse,
 )
+from ..services.cgats import _spd_native
 from ..services.measurements import MeasurementStore
-from ..services.spectral import compare_sessions, metamerism, session_summary
+from ..services.spectral import CONDITION_META, compare_sessions, metamerism, session_summary
 
 router = APIRouter(prefix="/api/spectral", tags=["spectral"])
 
 _measurements = MeasurementStore()
+
+
+@router.get("/conditions")
+def spectral_conditions(include_spd: bool = True):
+    """列出全部支持的 CIE 15:2018 标准照明体（含 9 种 LED）及可选 5nm 归一化 SPD 曲线。"""
+    import numpy as np
+
+    items = []
+    for key, meta in CONDITION_META.items():
+        entry: dict = {
+            "id": key,
+            "label": meta["label"],
+            "illuminant": meta["illuminant"],
+            "category": "CIE 15:2018 LED" if key.startswith("LED-") else "CIE 标准光源",
+        }
+        if include_spd:
+            wl, vals = _spd_native(meta["illuminant"])
+            mask = (wl >= 380.0) & (wl <= 730.0)
+            w_sub = wl[mask]
+            v_sub = vals[mask]
+            # 按 5nm 采样并归一化峰值至 1.0，便于多光源同轴对比
+            grid = np.arange(380.0, 731.0, 5.0)
+            interp = np.interp(grid, w_sub, v_sub)
+            peak = float(np.max(interp)) or 1.0
+            entry["wavelengths"] = [int(w) for w in grid]
+            entry["values"] = [round(float(v) / peak, 4) for v in interp]
+        items.append(entry)
+    return {"conditions": items}
 
 
 @router.post("/metamerism", response_model=SpectralMetamerismResponse)

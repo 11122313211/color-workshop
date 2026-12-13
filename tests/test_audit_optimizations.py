@@ -385,7 +385,7 @@ def test_calibration_apply_idempotent_no_bias_doubling(api_client, process_facto
 
 
 def test_frontend_audit_fixes_static():
-    """静态校验前端关键安全、色彩准确度、生命周期与 CSS 修复点。"""
+    """静态校验 M4 四面板色彩工程工作台的安全、色彩准确度、生命周期与可弹出控件契约。"""
     root = Path(__file__).resolve().parent.parent / "static"
 
     comp = (root / "js" / "components.js").read_text(encoding="utf-8")
@@ -398,26 +398,37 @@ def test_frontend_audit_fixes_static():
     assert "closeAllModals()" in router
     assert "AbortController" in router
     assert "aria-current" in router
+    assert "LEGACY_REDIRECTS" in router
 
-    recipes = (root / "js" / "views" / "recipes.js").read_text(encoding="utf-8")
-    assert "esc(r.L)" in recipes
-    assert "esc(r.label" in recipes
+    float_w = (root / "js" / "float-widget.js").read_text(encoding="utf-8")
+    assert "is-floating" in float_w
+    assert "dock-widget-resizer" in float_w
+    assert "float-pill" in float_w
 
-    processes = (root / "js" / "views" / "processes.js").read_text(encoding="utf-8")
-    assert 'class="card passport-card"' in processes
-    assert "esc(p.measurement_condition)" in processes
-    assert "ref.reference_cgats" in processes
+    inspector = (root / "js" / "inspector.js").read_text(encoding="utf-8")
+    assert "createDockableWidget" in inspector
+    assert "CIECAM16" in inspector
 
-    monitor = (root / "js" / "views" / "monitor.js").read_text(encoding="utf-8")
-    assert "(data.source_records || []).map(esc)" in monitor
-    assert "disposeSpectralRedraw" in monitor
-    assert "disposeQcRedraw" in monitor
+    bridge = (root / "js" / "views" / "bridge.js").read_text(encoding="utf-8")
+    assert "/api/engine/softproof" in bridge
+    assert "/api/engine/devicelink/cube" in bridge
+    assert "safeImageUri" in bridge
 
-    tools = (root / "js" / "views" / "tools.js").read_text(encoding="utf-8")
-    assert "procGamutCache" in tools
-    assert "ctx.onCleanup(disposeRedraw)" in tools
+    sep = (root / "js" / "views" / "separation.js").read_text(encoding="utf-8")
+    assert "/api/recipes/k-manifold" in sep
+    assert "drawKManifoldChart" in sep
+
+    fw = (root / "js" / "views" / "flywheel.js").read_text(encoding="utf-8")
+    assert "/api/engine/flywheel/fit" in fw
+    assert "active-patches" in fw
+
+    lab = (root / "js" / "views" / "lab.js").read_text(encoding="utf-8")
+    assert "createGamutView" in lab
+    assert "openProcessIccInspectModal" in lab
+    assert "/api/qc/preferences/2afc" in lab
 
     css = (root / "css" / "app.css").read_text(encoding="utf-8")
     assert ".gamut-stage > .gamut-error" in css
     assert ".proc-chip" in css
+    assert ".dock-widget.is-floating" in css
     assert "100dvh" in css

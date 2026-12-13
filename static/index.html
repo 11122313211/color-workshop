@@ -3,51 +3,98 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>色彩工坊 · 印前色彩管理</title>
+  <title>色彩工坊 · 印刷色彩工程工作台</title>
   <link rel="stylesheet" href="/static/css/app.css">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0%' stop-color='%23ff3b30'/><stop offset='50%25' stop-color='%2334c759'/><stop offset='100%25' stop-color='%23007aff'/></linearGradient></defs><rect width='100' height='100' rx='24' fill='url(%23g)'/></svg>">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0%' stop-color='%2300bcd4'/><stop offset='50%25' stop-color='%23e91e63'/><stop offset='100%25' stop-color='%23ffc107'/></linearGradient></defs><rect width='100' height='100' rx='22' fill='url(%23g)'/></svg>">
 </head>
 <body>
-  <div class="app">
-    <!-- 侧边导航（桌面） -->
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-logo"></div>
-        <div>
-          <div class="brand-name">色彩工坊</div>
-          <div class="brand-sub">印前色彩管理</div>
+  <div class="wb-app" id="wb-app">
+    <!-- 顶部天头：固定高度 52px，不遮挡主区 -->
+    <header class="wb-header" role="banner">
+      <div class="wb-header-left">
+        <button class="icon-btn" id="btn-toggle-left" type="button" title="折叠/展开左侧参数栏" aria-label="折叠或展开左侧参数栏" aria-expanded="true">
+          <span data-icon="panelLeft"></span>
+        </button>
+        <a class="wb-brand" href="#/bridge">
+          <span class="wb-logo" aria-hidden="true"></span>
+          <span class="wb-brand-title">色彩工坊</span>
+          <span class="wb-ver">v0.14.0</span>
+        </a>
+        <nav class="wb-nav" aria-label="主工作区导航">
+          <button class="wb-nav-btn" type="button" data-route="#/bridge">
+            <span data-icon="compare"></span><span>输入↔输出映射</span>
+          </button>
+          <button class="wb-nav-btn" type="button" data-route="#/separation">
+            <span data-icon="sliders"></span><span>分色与 K-流形</span>
+          </button>
+          <button class="wb-nav-btn" type="button" data-route="#/flywheel">
+            <span data-icon="activity"></span><span>飞轮与校准闭环</span>
+          </button>
+          <button class="wb-nav-btn" type="button" data-route="#/lab">
+            <span data-icon="flask"></span><span>设备与光谱实验室</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="wb-header-right">
+        <!-- 全局工艺上下文选择器（4 工作区共享） -->
+        <div class="wb-ctx-group" aria-label="全局工艺与观察条件">
+          <label class="wb-ctx-item" title="目标输出印刷工艺 ICC">
+            <span class="wb-ctx-label">目标工艺</span>
+            <select id="global-process-select" class="wb-select" aria-label="选择目标工艺"></select>
+          </label>
+          <span id="global-flywheel-pill" class="pill pill-muted" title="当前工艺校准飞轮状态">纯 ICC</span>
+          <label class="wb-ctx-item wb-ctx-vc" title="观色环境条件（CIECAM16）">
+            <span class="wb-ctx-label">观色</span>
+            <select id="global-vc-select" class="wb-select" aria-label="选择目标观色条件">
+              <option value="print_booth_d50">P1 灯箱 D50</option>
+              <option value="print_booth_p2">P2 灯箱 500lx</option>
+              <option value="office_d65">办公光 D65</option>
+              <option value="display_proof_d50">软打样屏 D50</option>
+              <option value="display_srgb_d65">设计屏 D65</option>
+            </select>
+          </label>
         </div>
-      </div>
-      <nav class="nav">
-        <div class="nav-label">工作</div>
-        <button class="nav-item" data-route="#/recipes" data-nav="recipes"><span data-icon="wand"></span>配方预测</button>
-        <button class="nav-item" data-route="#/files" data-nav="files"><span data-icon="doc"></span>印前转换</button>
-        <div class="nav-label">资源</div>
-        <button class="nav-item" data-route="#/processes" data-nav="processes"><span data-icon="stack"></span>工艺库<span class="nav-count" id="nav-process-count" hidden></span></button>
-        <button class="nav-item" data-route="#/monitor" data-nav="monitor"><span data-icon="chart"></span>监控</button>
-        <button class="nav-item" data-route="#/tools" data-nav="tools"><span data-icon="sliders"></span>工具箱</button>
-      </nav>
-      <div class="sidebar-foot">
-        <button class="theme-btn" id="theme-btn" type="button" data-theme-toggle aria-label="切换明暗主题"><span data-icon="moon"></span><span id="theme-text" data-theme-text>暗色</span></button>
-        <span class="ver">v0.14.0</span>
-      </div>
-    </aside>
 
-    <!-- 主视图 -->
-    <main class="main" id="main">
-      <div class="view" id="view"></div>
-    </main>
+        <button class="icon-btn" id="btn-doctor-status" type="button" title="系统环境自诊断" aria-label="系统环境自诊断">
+          <span class="status-dot" id="doctor-dot"></span>
+        </button>
+        <button class="icon-btn" id="theme-btn" type="button" data-theme-toggle title="切换明暗主题" aria-label="切换明暗主题">
+          <span data-icon="moon"></span>
+        </button>
+        <button class="icon-btn" id="btn-toggle-right" type="button" title="折叠/展开右侧检查面板" aria-label="折叠或展开右侧检查面板" aria-expanded="true">
+          <span data-icon="panelRight"></span>
+        </button>
+      </div>
+    </header>
 
-    <!-- 底部标签栏（窄屏） -->
-    <nav class="tabbar" aria-label="主导航">
-      <button class="nav-item" type="button" data-route="#/recipes"><span data-icon="wand"></span>配方</button>
-      <button class="nav-item" type="button" data-route="#/files"><span data-icon="doc"></span>印前</button>
-      <button class="nav-item" type="button" data-route="#/processes"><span data-icon="stack"></span>工艺</button>
-      <button class="nav-item" type="button" data-route="#/monitor"><span data-icon="chart"></span>监控</button>
-      <button class="nav-item" type="button" data-route="#/tools"><span data-icon="sliders"></span>工具</button>
-      <button class="nav-item" type="button" data-theme-toggle aria-label="切换明暗主题"><span data-icon="moon"></span><span data-theme-text>暗色</span></button>
+    <!-- 三栏工作台主体（普通流布局，侧栏永不遮挡主画布） -->
+    <div class="wb-body">
+      <aside class="wb-left" id="wb-left" aria-label="当前工作区参数栏">
+        <div class="wb-panel-inner" id="left-panel"></div>
+      </aside>
+
+      <main class="wb-stage" id="wb-stage" tabindex="-1">
+        <div class="wb-stage-inner" id="view"></div>
+      </main>
+
+      <div class="wb-drawer-backdrop" id="wb-drawer-backdrop" hidden></div>
+      <aside class="wb-right" id="wb-right" aria-label="色貌探针与上下文检查器">
+        <div class="wb-panel-inner" id="right-panel"></div>
+      </aside>
+    </div>
+
+    <!-- 窄屏底部导航栏 -->
+    <nav class="wb-tabbar" aria-label="移动端主导航">
+      <button class="wb-tab-btn" type="button" data-route="#/bridge"><span data-icon="compare"></span><span>映射</span></button>
+      <button class="wb-tab-btn" type="button" data-route="#/separation"><span data-icon="sliders"></span><span>分色</span></button>
+      <button class="wb-tab-btn" type="button" data-route="#/flywheel"><span data-icon="activity"></span><span>飞轮</span></button>
+      <button class="wb-tab-btn" type="button" data-route="#/lab"><span data-icon="flask"></span><span>实验室</span></button>
     </nav>
   </div>
+
+  <!-- 浮动画中画宿主层（z-index: 45，支持拖拽/缩放/贴边最小化） -->
+  <div class="wb-float-host" id="wb-float-host" aria-live="off"></div>
 
   <script type="module" src="/static/js/main.js"></script>
 </body>

@@ -12,20 +12,21 @@ def _text(api_client, path: str) -> str:
     return response.text
 
 
-def test_processes_js_exposes_archive_restore_permanent_and_history(api_client):
-    text = _text(api_client, "/static/js/views/processes.js")
-    for phrase in ("显示已归档", "恢复", "永久删除", "版本历史"):
+def test_lab_js_exposes_archive_restore_and_dockable_3d_gamut(api_client):
+    text = _text(api_client, "/static/js/views/lab.js")
+    for phrase in ("归档", "恢复", "createDockableWidget", "createGamutView", "openProcessIccInspectModal"):
         assert phrase in text, phrase
-    assert "include_archived" in text
-    assert "archived_at" in text
+    state_text = _text(api_client, "/static/js/state.js")
+    assert "include_archived" in state_text
 
 
-def test_tools_js_exposes_data_maintenance(api_client):
-    text = _text(api_client, "/static/js/views/tools.js")
-    assert "数据维护" in text
-    assert "/api/integrity/report" in text
-    assert "/api/integrity/repair" in text
-    assert "dry_run" in text
+def test_main_and_float_widget_expose_doctor_and_pip_controls(api_client):
+    main_text = _text(api_client, "/static/js/main.js")
+    assert "btn-doctor-status" in main_text
+    assert "btn-toggle-left" in main_text
+    assert "btn-toggle-right" in main_text
+    fw_text = _text(api_client, "/static/js/float-widget.js")
+    assert "setFloating" in fw_text and "setDocked" in fw_text and "setMinimized" in fw_text
 
 
 def test_components_modal_sets_labelledby_and_background_inert(api_client):
@@ -35,11 +36,11 @@ def test_components_modal_sets_labelledby_and_background_inert(api_client):
     assert "aria-label" in text
 
 
-def test_monitor_spectral_canvas_and_table_are_described(api_client):
-    text = _text(api_client, "/static/js/views/monitor.js")
-    assert "aria-describedby" in text
-    assert 'role="img"' in text
-    assert "spectral-modal-canvas" in text
+def test_lab_spectral_canvas_exposes_cie15_spd_chart(api_client):
+    text = _text(api_client, "/static/js/views/lab.js")
+    assert "lab-spd-canvas" in text
+    assert "drawSpdChart" in text
+    assert "/api/spectral/conditions" in text
 
 
 def test_api_js_handles_structured_error_detail(api_client):

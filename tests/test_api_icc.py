@@ -140,13 +140,8 @@ def test_frontend_static_contracts_for_icc_and_hdr(api_client):
     for token in ("drawHdrCurves", "renderIccInspectReport", "openProcessIccInspectModal", "/api/icc/hdr/curves"):
         assert token in insp_js.text, token
 
-    proc_js = api_client.get("/static/js/views/processes.js")
-    assert proc_js.status_code == 200
-    assert "深度体检 / HDR" in proc_js.text
-    assert "openProcessIccInspectModal" in proc_js.text
-
-    tools_js = api_client.get("/static/js/views/tools.js")
-    assert tools_js.status_code == 200
-    assert "ICC 体检 · HDR" in tools_js.text
-    assert "/api/icc/inspect" in tools_js.text
-    assert "/api/icc/hdr/curves" in tools_js.text
+    lab_js = api_client.get("/static/js/views/lab.js")
+    assert lab_js.status_code == 200
+    assert "openProcessIccInspectModal" in lab_js.text
+    assert "createGamutView" in lab_js.text
+    assert "/api/spectral/conditions" in lab_js.text

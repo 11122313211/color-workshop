@@ -27,23 +27,27 @@ def test_root_redirects_to_frontend(api_client):
 def test_static_shell_and_assets(api_client):
     shell = api_client.get("/static/index.html")
     assert shell.status_code == 200
-    assert "工艺库" in shell.text and f"v{__version__}" in shell.text
-    for path in ("/static/css/app.css", "/static/js/main.js", "/static/js/router.js"):
+    assert "输入↔输出映射" in shell.text and f"v{__version__}" in shell.text
+    for path in (
+        "/static/css/app.css",
+        "/static/js/main.js",
+        "/static/js/router.js",
+        "/static/js/state.js",
+        "/static/js/inspector.js",
+        "/static/js/float-widget.js",
+        "/static/js/charts.js",
+    ):
         r = api_client.get(path)
         assert r.status_code == 200, path
         assert r.content, path
     css = api_client.get("/static/css/app.css")
     assert "@media print" in css.text
-    process_js = api_client.get("/static/js/views/processes.js")
-    assert "工艺护照" in process_js.text and "measurement_condition" in process_js.text
-    assert "显示已归档" in process_js.text and "版本历史" in process_js.text
-    assert "release-package" in process_js.text and "format=html" in process_js.text
-    tools_js = api_client.get("/static/js/views/tools.js")
-    assert "/api/doctor" in tools_js.text and "/api/files/spot-check/cxf" in tools_js.text
-    files_js = api_client.get("/static/js/views/files.js")
-    assert "/api/files/impose" in files_js.text and "gamut_warning" in files_js.text
-    monitor_js = api_client.get("/static/js/views/monitor.js")
-    assert "同色异谱" in monitor_js.text and "spectral-compare" in monitor_js.text
-    recipe_js = api_client.get("/static/js/views/recipes.js")
-    assert "分色值（设备值）" in recipe_js.text and "recipe_kind" in recipe_js.text
-    print("[PASS] 静态外壳与核心资源 200")
+    bridge_js = api_client.get("/static/js/views/bridge.js")
+    assert "/api/engine/softproof" in bridge_js.text and "/api/engine/devicelink/cube" in bridge_js.text
+    sep_js = api_client.get("/static/js/views/separation.js")
+    assert "/api/recipes/k-manifold" in sep_js.text and "/api/files/spot-check/cxf" in sep_js.text
+    fw_js = api_client.get("/static/js/views/flywheel.js")
+    assert "/api/engine/flywheel/fit" in fw_js.text and "active-patches" in fw_js.text
+    lab_js = api_client.get("/static/js/views/lab.js")
+    assert "calibration-cube" in lab_js.text and "/api/qc/preferences/2afc" in lab_js.text
+    print("[PASS] 静态外壳与 M4 核心资源 200")

@@ -8,6 +8,26 @@
 
 ---
 
+## [0.14.0] - 2026-12-13
+
+> 战略重构版：旧版印前 ERP/拼版/签样交付已归档至 `v0.13-prepress-archive`，主线全面聚焦**印刷色彩工程（输入设备 ↔ 输出设备直连映射、现代色貌与小样本闭环飞轮）**。
+
+### 新增（Added）
+- **M1 · 纯浮点 ICC 科学底座与非凸色域**：新增纯 NumPy `float64` ICC 评估引擎 `app/services/icc/eval.py`（支持 `mft1`/`mft2`/`mAB`/`mBA`/Matrix-TRC/Gray-TRC 及 Kuhn 单纯形/多线性插值）；升级 3D 色域为 Morovič 非凸 SMGBD 网格体积 + **CIE 1976 `u'v'`**；升级光谱积分为原生 1nm CMF × 5nm SPD 公共网格梯形积分并扩充 **CIE 15:2018 9 种标准 LED 照明体**；新增 `benchmarks/color_science_refs.py`（Sharma 2005 全部 33 对 CIEDE2000 权威基准）。
+- **M2 · 现代色貌、感知 GMA、TAC/GCR 分色与 `.cube` DeviceLink**：新增 `app/algorithms/appearance.py`（CIE 248:2022 CIECAM16/CAM16-UCS、Safdar 2017 JzAzBz + HDR 高光滚降、Oklab）；新增 `app/algorithms/gma.py`（非凸 CAM16-UCS SMGBD 驱动 `hpmin_de`/`cusp`/`sgck`/`cam16_ucs` 四种感知 GMA）；新增 `app/services/separation.py`（1D 同色异谱 K-流形、雅可比漂移灵敏度与 7 种 GCR + TAC 约束分色）；新增 `app/services/devicelink.py` 与 `/api/engine/*`（跨媒介软打样、DeviceLink 3D LUT 与工业标准 Adobe `.cube` 1.0 导出/解析）。
+- **M3 · 生产数据驱动小样本闭环飞轮**：新增 `app/services/flywheel.py`（SCCA ISO 15339 + 1D PCHIP 保单调 TVI + 4D Matérn-3/2 GPR/TPS 残差场，含解析 LOOCV 防过拟合门禁与 Kriging Believer 主动采样）并全链路接入配方、K-流形、DeviceLink 与软打样；升级 `app/services/displays.py` 支持多色块 `RGB→XYZ` 建模、校色 `.cube` 3D LUT 导出与时间序列亮度漂移预测；升级 `app/services/evaluations.py` 新增 2AFC 主观盲评与 Bradley–Terry 场景 GMA 偏好学习；新增 `benchmarks/run_flywheel_ablation.py` 1,000 色块离线消融验证。
+- **M4 · 四面板色彩工程工作台重构**：重构前端为 ISO 3664 中性灰四工作区（输入↔输出映射 / 分色与 K-流形 / 飞轮与校准闭环 / 设备与光谱实验室），新增全局上下文天头、零依赖 Canvas 工程图表（K-流形、飞轮收敛、TVI、CIE `xy`/`u'v'`、CIE 15:2018 SPD）与默认停靠/可弹出拖拽缩放最小化的 3D 色域视口及 CIECAM16 色貌探针；新增 `GET /api/spectral/conditions`。
+
+### 修复（Fixed）
+- 修复 `app/services/cgats.py` 中 `lab_from_xyz` 历史 2× `b*` 系数缺陷（`100` → CIE 15 标准 `200`）。
+- 修复 `app/services/recipe.py` 中 `device_bias` 仅作用于初值而被精搜抵消的根因缺陷。
+- 修复 `app/services/icc/tags.py` 中 v4 `mAB`/`mBA` CLUT 精度字节偏移对齐 ICC.1:2022 Clause 10.10（`+16`）。
+
+### 移除（Removed）
+- 裁剪非色彩工程核心的印前 ERP/PDF-X/拼版/签样/交付包/护照模块（`pypdf`/`pypdfium2` 依赖已移除，原版完整留存于 `v0.13-prepress-archive` 标签）与旧版冗余前端视图。
+
+---
+
 ## [0.13.0] - 2026-12-12
 
 ### 新增（Added）
