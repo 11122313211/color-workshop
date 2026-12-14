@@ -759,10 +759,12 @@ function _srgbEncode(c) {
   return v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
 }
 
-/** 生成与绘图区严丝合缝的 CIE 马蹄形色度彩虹底图（按 mode 与像素尺寸缓存） */
+/** 生成与绘图区严丝合缝的高清 CIE 马蹄形色度彩虹底图（按 mode 固定高清离屏缓存，缩放/调高零卡顿） */
 function getCieHorseshoeCanvas(mode, plotW, plotH, xMax, yMax, locusPts) {
-  const pw = Math.max(64, Math.round(plotW));
-  const ph = Math.max(64, Math.round(plotH));
+  const isUv = mode === "uv";
+  // 按模式固定高清标准比例离屏缓存（xy: 800×900 严格 8:9；u'v': 700×700 严格 1:1），避免拖拽调高/缩放时反复重算像素
+  const pw = isUv ? 700 : 800;
+  const ph = isUv ? 700 : 900;
   const key = `${mode}:${pw}x${ph}:${xMax}:${yMax}`;
   if (_cieBgCache.has(key)) return _cieBgCache.get(key);
 
@@ -772,7 +774,6 @@ function getCieHorseshoeCanvas(mode, plotW, plotH, xMax, yMax, locusPts) {
   const g = off.getContext("2d");
   const img = g.createImageData(pw, ph);
   const data = img.data;
-  const isUv = mode === "uv";
 
   for (let py = 0; py < ph; py++) {
     const cy = (1 - (py + 0.5) / ph) * yMax;
@@ -831,26 +832,48 @@ function getCieHorseshoeCanvas(mode, plotW, plotH, xMax, yMax, locusPts) {
   mg.drawImage(off, 0, 0);
   mg.restore();
 
-  if (_cieBgCache.size > 12) _cieBgCache.clear();
+  if (_cieBgCache.size > 6) _cieBgCache.clear();
   _cieBgCache.set(key, masked);
   return masked;
 }
 
-/** 4) CIE 1931 xy ([0,0.8]×[0,0.9]) / CIE 1976 u'v' ([0,0.7]×[0,0.7]) 严格 1:1 等比标准马蹄色度图 */
+/** 4) CIE 1931 xy ([0,0.8]×[0,0.9]) / CIE 1976 u'v' ([0,0.7]×[0,0.7]) 严格 1:1 等比标准马蹄色度图（支持聚焦缩放与外置交互图例） */
 export function drawChromaticityChart(
   canvas,
   gamutData,
   spectrum,
-  { mode = "xy", refs = ["srgb", "dci-p3", "adobe-rgb", "rec2020"] } = {}
+  {
+    mode = "xy",
+    refs = ["srgb", "dci-p3", "adobe-rgb", "rec2020"],
+    showLegend = "auto",
+    view = null,
+    showWhitePoints = true,
+  } = {}
 ) {
   if (!canvas) return null;
-  const { ctx, w, h, text, sub, grid, axis, elev } = setupCanvas(canvas, 320, 300);
+  const { ctx, w, h, text, sub, grid, axis, elev } = setupCanvas(canvas, 300, 280);
 
   const isUv = mode === "uv";
   // 严格标准坐标系边界：CIE 1931 xy 为 [0, 0.8]×[0, 0.9]；CIE 1976 u'v' 为 [0, 0.7]×[0, 0.7]，完整包络马蹄与全部刻度
-  const xMax = isUv ? 0.7 : 0.8;
-  const yMax = isUv ? 0.7 : 0.9;
+  const fullXMax = isUv ? 0.7 : 0.8;
+  const fullYMax = isUv ? 0.7 : 0.9;
   const covMap = isUv ? gamutData?.coverages_uv : gamutData?.coverages;
+
+  // 解析视窗边界（默认全图；聚焦/缩放态保持严格 1:1 等比并裁切于合法色度域内）
+  let xMin = 0;
+  let xMax = fullXMax;
+  let yMin = 0;
+  let yMax = fullYMax;
+  if (view && Number.isFinite(view.xMin) && Number.isFinite(view.xMax) && Number.isFinite(view.yMin) && Number.isFinite(view.yMax)) {
+    const sx = Math.max(0.08, Math.min(fullXMax, view.xMax - view.xMin));
+    const sy = Math.max(0.08, Math.min(fullYMax, view.yMax - view.yMin));
+    xMin = Math.max(0, Math.min(fullXMax - sx, view.xMin));
+    xMax = xMin + sx;
+    yMin = Math.max(0, Math.min(fullYMax - sy, view.yMin));
+    yMax = yMin + sy;
+  }
+  const spanX = Math.max(0.05, xMax - xMin);
+  const spanY = Math.max(0.05, yMax - yMin);
 
   const REF_XY = {
     srgb: { label: "sRGB", color: "#0055d4", pts: [[0.64, 0.33], [0.30, 0.60], [0.15, 0.06]] },
@@ -869,27 +892,33 @@ export function drawChromaticityChart(
       .map((k) => {
         const cov = covMap?.[k];
         const suffix = cov != null ? ` ${(cov * 100).toFixed(1)}%` : "";
-        return { label: `${REF_XY[k].label}${suffix}`, color: REF_XY[k].color, dash: [4, 3], width: 1.6 };
+        return { label: `${REF_XY[k].label}${suffix}`, color: REF_XY[k].color, dash: [4, 3], width: 1.7 };
       }),
     { label: "工艺色域外包络", color: text, width: 2.2 },
   ];
 
-  // 宽画布放右侧图例，窄画布放顶部换行图例，保证主色度图严格 1:1 等比最大化
-  const sideLegend = w >= 490;
-  const legendColW = sideLegend ? 142 : 0;
-  const topLegendH = sideLegend ? 0 : drawWrappedLegend(ctx, legendItems, 44, 6, w - 56, sub);
+  // 支持外置交互图例（showLegend: "none"）时彻底释放画布面积，把每一像素都留给 1:1 等比色度图
+  const wantLegend = showLegend !== "none";
+  const sideLegend = wantLegend && (showLegend === "side" || w >= 520);
+  const legendColW = sideLegend ? 148 : 0;
+  const topLegendH = wantLegend && !sideLegend ? drawWrappedLegend(ctx, legendItems, 44, 6, w - 56, sub) : 0;
 
-  const pad = { l: 48, r: sideLegend ? legendColW + 14 : 18, t: Math.max(16, topLegendH + 10), b: 44 };
+  const pad = {
+    l: 46,
+    r: sideLegend ? legendColW + 14 : 14,
+    t: topLegendH > 0 ? Math.max(14, topLegendH + 8) : 12,
+    b: 40,
+  };
   const availW = Math.max(100, w - pad.l - pad.r);
   const availH = Math.max(100, h - pad.t - pad.b);
-  const scale = Math.min(availW / xMax, availH / yMax);
-  const plotW = xMax * scale;
-  const plotH = yMax * scale;
+  const scale = Math.min(availW / spanX, availH / spanY);
+  const plotW = spanX * scale;
+  const plotH = spanY * scale;
   const originX = pad.l + (availW - plotW) / 2;
   const originY = pad.t + (availH - plotH) / 2 + plotH;
 
-  const toX = (v) => originX + v * scale;
-  const toY = (v) => originY - v * scale;
+  const toX = (v) => originX + (v - xMin) * scale;
+  const toY = (v) => originY - (v - yMin) * scale;
 
   // 1) 解析 1nm 光谱轨迹
   let locusPts = [];
@@ -908,25 +937,33 @@ export function drawChromaticityChart(
     }
   }
 
-  // 2) 先绘真实 CIE 色度彩虹马蹄底图（严格裁切于光谱轨迹 + 紫线内），再叠加网格与色域轮廓
+  // 2) 先绘真实 CIE 色度彩虹马蹄底图（按视窗精准裁切缩放，60fps 无像素重算）
+  const isDark = document.documentElement.dataset.theme === "dark";
   if (locusPts.length > 2) {
-    const bgCanvas = getCieHorseshoeCanvas(isUv ? "uv" : "xy", plotW, plotH, xMax, yMax, locusPts);
+    const bgCanvas = getCieHorseshoeCanvas(isUv ? "uv" : "xy", plotW, plotH, fullXMax, fullYMax, locusPts);
     ctx.save();
-    ctx.globalAlpha = 0.72;
-    ctx.drawImage(bgCanvas, originX, originY - plotH, plotW, plotH);
+    ctx.beginPath();
+    ctx.rect(originX, originY - plotH, plotW, plotH);
+    ctx.clip();
+    ctx.globalAlpha = isDark ? 0.8 : 0.76;
+    ctx.drawImage(bgCanvas, toX(0), toY(fullYMax), fullXMax * scale, fullYMax * scale);
     ctx.restore();
   }
 
-  // 3) 1:1 严格等比封闭网格 + 外伸刻度线（覆盖完整 [0, xMax] × [0, yMax]，绝不截断或留无刻度尾巴）
-  ctx.strokeStyle = grid;
-  ctx.fillStyle = sub;
+  // 3) 1:1 严格等比封闭网格 + 自适应整洁刻度步长（0.1 / 0.05 / 0.02）
+  const maxSpan = Math.max(spanX, spanY);
+  const tickStep = maxSpan <= 0.16 ? 0.02 : maxSpan <= 0.38 ? 0.05 : 0.1;
+  const tickDec = axisDecimals(tickStep);
+  const tickFont = plotW >= 340 ? "10.5px ui-monospace, Menlo, monospace" : "10px ui-monospace, Menlo, monospace";
+
   ctx.lineWidth = 1;
-  ctx.font = "10px ui-monospace, Menlo, monospace";
-  const xTicks = Math.round(xMax * 10);
-  const yTicks = Math.round(yMax * 10);
-  for (let i = 0; i <= xTicks; i++) {
-    const v = i / 10;
+  ctx.font = tickFont;
+  const xStartIdx = Math.ceil((xMin - 1e-9) / tickStep);
+  const xEndIdx = Math.floor((xMax + 1e-9) / tickStep);
+  for (let i = xStartIdx; i <= xEndIdx; i++) {
+    const v = Number((i * tickStep).toFixed(4));
     const x = toX(v);
+    if (x < originX - 0.5 || x > originX + plotW + 0.5) continue;
     ctx.strokeStyle = grid;
     ctx.beginPath();
     ctx.moveTo(x, originY);
@@ -937,13 +974,17 @@ export function drawChromaticityChart(
     ctx.moveTo(x, originY);
     ctx.lineTo(x, originY + 4);
     ctx.stroke();
+    ctx.fillStyle = sub;
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
-    ctx.fillText(v.toFixed(1), x, originY + 6);
+    ctx.fillText(v.toFixed(tickDec), x, originY + 6);
   }
-  for (let i = 0; i <= yTicks; i++) {
-    const v = i / 10;
+  const yStartIdx = Math.ceil((yMin - 1e-9) / tickStep);
+  const yEndIdx = Math.floor((yMax + 1e-9) / tickStep);
+  for (let i = yStartIdx; i <= yEndIdx; i++) {
+    const v = Number((i * tickStep).toFixed(4));
     const y = toY(v);
+    if (y > originY + 0.5 || y < originY - plotH - 0.5) continue;
     ctx.strokeStyle = grid;
     ctx.beginPath();
     ctx.moveTo(originX, y);
@@ -954,9 +995,10 @@ export function drawChromaticityChart(
     ctx.moveTo(originX - 4, y);
     ctx.lineTo(originX, y);
     ctx.stroke();
+    ctx.fillStyle = sub;
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    ctx.fillText(v.toFixed(1), originX - 7, y);
+    ctx.fillText(v.toFixed(tickDec), originX - 7, y);
   }
   // 完整四边封闭坐标框
   ctx.strokeStyle = axis;
@@ -965,7 +1007,7 @@ export function drawChromaticityChart(
 
   // 轴标题与空间白点口径说明
   ctx.fillStyle = sub;
-  ctx.font = "10.5px system-ui, -apple-system, sans-serif";
+  ctx.font = plotW >= 340 ? "11px system-ui, -apple-system, sans-serif" : "10.5px system-ui, -apple-system, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "bottom";
   ctx.fillText(
@@ -975,11 +1017,18 @@ export function drawChromaticityChart(
   );
   drawRotatedYLabel(ctx, isUv ? "CIE 1976 v'" : "CIE 1931 y", Math.max(12, originX - 36), originY - plotH / 2, sub, "left");
 
-  // 4) 光谱马蹄外边界线 + 紫线 + 全部严格外侧波长刻度标注
+  // 4) 以下几何图层全部严格裁切在坐标框内，支持任意倍率放大平移不溢出
   const halo = withAlpha(elev, 0.94);
   const d65Coord = isUv ? [0.1978, 0.4683] : [0.3127, 0.3290];
   const d50Coord = isUv ? [0.2092, 0.4881] : [0.3457, 0.3585];
   const spectrumHits = [];
+  const sampleHits = [];
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(originX, originY - plotH, plotW, plotH);
+  ctx.clip();
+
   if (locusPts.length > 2) {
     ctx.save();
     ctx.lineCap = "round";
@@ -987,8 +1036,8 @@ export function drawChromaticityChart(
     // 光谱轨迹清晰边界线
     ctx.beginPath();
     locusPts.forEach((p, i) => (i === 0 ? ctx.moveTo(toX(p.cx), toY(p.cy)) : ctx.lineTo(toX(p.cx), toY(p.cy))));
-    ctx.strokeStyle = withAlpha(text, 0.85);
-    ctx.lineWidth = 1.7;
+    ctx.strokeStyle = withAlpha(text, 0.86);
+    ctx.lineWidth = 1.75;
     ctx.stroke();
 
     // 紫线闭合（380nm ↔ 700nm）
@@ -1007,49 +1056,65 @@ export function drawChromaticityChart(
     // 全部 380–700nm 光谱轨迹点注册至悬停命中表
     for (let i = 0; i < locusPts.length; i += 2) {
       const p = locusPts[i];
-      spectrumHits.push({ kind: "spectrum", sx: toX(p.cx), sy: toY(p.cy), cx: p.cx, cy: p.cy, wl: p.wl });
+      const sx = toX(p.cx);
+      const sy = toY(p.cy);
+      if (sx >= originX - 8 && sx <= originX + plotW + 8 && sy >= originY - plotH - 8 && sy <= originY + 8) {
+        spectrumHits.push({ kind: "spectrum", sx, sy, cx: p.cx, cy: p.cy, wl: p.wl });
+      }
     }
 
-    // 波长短刻度线与外侧标注（严格位于马蹄外侧且全部留在封闭坐标框内，绝不入马蹄内部或撞坐标轴）
+    // 波长短刻度线与外侧标注（严格位于马蹄外侧且全部留在封闭坐标框内，随画布尺寸自适应疏密）
     const cx0 = toX(d65Coord[0]);
     const cy0 = toY(d65Coord[1]);
-    const labelWls = isUv ? [460, 480, 520, 560, 600, 700] : [460, 480, 520, 540, 560, 580, 600, 620, 700];
-    const boxLeft = originX + 3;
-    const boxRight = originX + plotW - 3;
-    const boxTop = originY - plotH + 6;
-    const boxBottom = originY - 6;
+    const denseLabels = plotW >= 320;
+    const labelWls = isUv
+      ? denseLabels
+        ? [460, 480, 500, 520, 540, 560, 580, 600, 620, 700]
+        : [460, 480, 520, 560, 600, 700]
+      : denseLabels
+      ? [460, 480, 500, 520, 540, 560, 580, 600, 620, 700]
+      : [460, 480, 520, 540, 560, 580, 600, 620, 700];
+    const boxLeft = originX + 5;
+    const boxRight = originX + plotW - 6;
+    const boxTop = originY - plotH + 8;
+    const boxBottom = originY - 8;
     const placed = [];
-    ctx.font = "600 9px ui-monospace, Menlo, monospace";
+    ctx.font = plotW >= 360 ? "600 10px ui-monospace, Menlo, monospace" : "600 9.5px ui-monospace, Menlo, monospace";
     ctx.textBaseline = "middle";
     for (const wl of labelWls) {
       const p = locusPts.find((item) => item.wl === wl);
       if (!p) continue;
       const sx = toX(p.cx);
       const sy = toY(p.cy);
+      if (sx < originX + 5 || sx > originX + plotW - 5 || sy < originY - plotH + 5 || sy > originY - 5) continue;
       let nx = sx - cx0;
       let ny = sy - cy0;
       const len = Math.hypot(nx, ny) || 1;
       nx /= len;
       ny /= len;
-      // 520nm 顶点偏上外推，避免撞左轴；700nm 偏右微上避免压紫线
-      if (wl === 520) { nx = isUv ? 0.25 : 0.0; ny = -1.0; }
-      if (wl === 480) { nx = -0.95; ny = -0.2; }
+      if (wl === 520) { nx = isUv ? 0.15 : 0.0; ny = -1.0; }
+      if (wl === 480) { nx = -0.95; ny = -0.15; }
+      // 放大裁切态下若轨迹点紧贴右边框，将标注顺势偏上避开边框压字
+      if (sx > originX + plotW - 22 && nx > 0.3) {
+        nx = 0.25;
+        ny = -0.96;
+      }
       const nLen = Math.hypot(nx, ny) || 1;
       nx /= nLen;
       ny /= nLen;
 
-      // 轨迹外伸短刻度线（4px）
+      // 轨迹外伸短刻度线（5px）
       ctx.beginPath();
       ctx.strokeStyle = withAlpha(text, 0.72);
       ctx.lineWidth = 1;
       ctx.moveTo(sx, sy);
-      ctx.lineTo(sx + nx * 4.5, sy + ny * 4.5);
+      ctx.lineTo(sx + nx * 5, sy + ny * 5);
       ctx.stroke();
 
       const labelTxt = String(wl);
       const tw = ctx.measureText(labelTxt).width;
       let picked = null;
-      for (const dist of [10, 14, 18]) {
+      for (const dist of [11, 16, 21]) {
         const align = nx < -0.35 ? "right" : nx > 0.35 ? "left" : "center";
         let lx = sx + nx * dist;
         let ly = Math.min(Math.max(boxTop, sy + ny * dist), boxBottom);
@@ -1061,7 +1126,7 @@ export function drawChromaticityChart(
           lx -= left + tw - boxRight;
           left = boxRight - tw;
         }
-        const rect = { left: left - 2, right: left + tw + 2, top: ly - 5, bottom: ly + 5 };
+        const rect = { left: left - 2.5, right: left + tw + 2.5, top: ly - 5.5, bottom: ly + 5.5 };
         if (!placed.some((r) => rectsOverlap(rect, r))) {
           picked = { align, lx, ly, rect };
           break;
@@ -1071,7 +1136,7 @@ export function drawChromaticityChart(
       placed.push(picked.rect);
       ctx.textAlign = picked.align;
       ctx.strokeStyle = halo;
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3.2;
       ctx.strokeText(labelTxt, picked.lx, picked.ly);
       ctx.fillStyle = text;
       ctx.fillText(labelTxt, picked.lx, picked.ly);
@@ -1088,18 +1153,17 @@ export function drawChromaticityChart(
     ctx.beginPath();
     pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(toX(x), toY(y)) : ctx.lineTo(toX(x), toY(y))));
     ctx.closePath();
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
-    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.78)";
+    ctx.lineWidth = 3.0;
     ctx.stroke();
     ctx.strokeStyle = r.color;
-    ctx.setLineDash([4, 3]);
-    ctx.lineWidth = 1.5;
+    ctx.setLineDash([5, 3]);
+    ctx.lineWidth = 1.75;
     ctx.stroke();
     ctx.restore();
   }
 
-  // 6) 工艺色域 2D 外包络（清晰高对比边界，不在色度图内部堆砌暗部散点糊板；仍保留完整悬停命中数据）
-  const sampleHits = [];
+  // 6) 工艺色域 2D 外包络（高对比双层描边 + 轻透内区提示，仍保留完整悬停命中数据）
   if (gamutData) {
     const pts = isUv ? gamutData.uv_points : gamutData.xy_points;
     const hull = isUv ? gamutData.uv_hull : gamutData.hull;
@@ -1108,7 +1172,11 @@ export function drawChromaticityChart(
       const stride = Math.max(1, Math.floor(pts.length / 900));
       for (let i = 0; i < pts.length; i += stride) {
         const [cx, cy] = pts[i];
-        sampleHits.push({ kind: "sample", sx: toX(cx), sy: toY(cy), cx, cy, lab: labs[i] || null });
+        const sx = toX(cx);
+        const sy = toY(cy);
+        if (sx >= originX - 8 && sx <= originX + plotW + 8 && sy >= originY - plotH - 8 && sy <= originY + 8) {
+          sampleHits.push({ kind: "sample", sx, sy, cx, cy, lab: labs[i] || null });
+        }
       }
     }
     if (Array.isArray(hull) && hull.length >= 3 && Array.isArray(pts)) {
@@ -1121,54 +1189,61 @@ export function drawChromaticityChart(
         else ctx.lineTo(toX(pt[0]), toY(pt[1]));
       });
       ctx.closePath();
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
-      ctx.lineWidth = 4.2;
+      ctx.fillStyle = "rgba(17, 17, 20, 0.08)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.94)";
+      ctx.lineWidth = 4.6;
       ctx.stroke();
       ctx.strokeStyle = "#111114";
-      ctx.lineWidth = 2.1;
+      ctx.lineWidth = 2.3;
       ctx.stroke();
       ctx.restore();
     }
   }
 
   // 7) D65 / D50 白点标记
-  const drawWhitePoint = (coord, label, style) => {
-    const wx = toX(coord[0]);
-    const wy = toY(coord[1]);
-    ctx.save();
-    if (style === "d65") {
-      ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
-      ctx.beginPath(); ctx.arc(wx, wy, 4.4, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = "#111114";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.arc(wx, wy, 2.8, 0, Math.PI * 2); ctx.stroke();
-    } else {
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
-      ctx.lineWidth = 3.2;
-      ctx.beginPath();
-      ctx.moveTo(wx - 3.6, wy); ctx.lineTo(wx + 3.6, wy);
-      ctx.moveTo(wx, wy - 3.6); ctx.lineTo(wx, wy + 3.6);
-      ctx.stroke();
-      ctx.strokeStyle = "#d97706";
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-    }
-    ctx.font = "700 9px ui-monospace, Menlo, monospace";
-    ctx.textAlign = style === "d65" ? "right" : "left";
-    ctx.textBaseline = "middle";
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
-    ctx.lineWidth = 3.2;
-    const dx = style === "d65" ? -6 : 6;
-    const dy = style === "d65" ? -7 : 8;
-    ctx.strokeText(label, wx + dx, wy + dy);
-    ctx.fillStyle = style === "d65" ? "#111114" : "#b45309";
-    ctx.fillText(label, wx + dx, wy + dy);
-    ctx.restore();
-  };
-  drawWhitePoint(d65Coord, "D65", "d65");
-  drawWhitePoint(d50Coord, "D50", "d50");
+  if (showWhitePoints) {
+    const drawWhitePoint = (coord, label, style) => {
+      const wx = toX(coord[0]);
+      const wy = toY(coord[1]);
+      if (wx < originX - 2 || wx > originX + plotW + 2 || wy < originY - plotH - 2 || wy > originY + 2) return;
+      ctx.save();
+      if (style === "d65") {
+        ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
+        ctx.beginPath(); ctx.arc(wx, wy, 4.8, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = "#111114";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.arc(wx, wy, 3.0, 0, Math.PI * 2); ctx.stroke();
+      } else {
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.94)";
+        ctx.lineWidth = 3.4;
+        ctx.beginPath();
+        ctx.moveTo(wx - 4.0, wy); ctx.lineTo(wx + 4.0, wy);
+        ctx.moveTo(wx, wy - 4.0); ctx.lineTo(wx, wy + 4.0);
+        ctx.stroke();
+        ctx.strokeStyle = "#d97706";
+        ctx.lineWidth = 1.7;
+        ctx.stroke();
+      }
+      ctx.font = plotW >= 340 ? "700 9.5px ui-monospace, Menlo, monospace" : "700 9px ui-monospace, Menlo, monospace";
+      ctx.textAlign = style === "d65" ? "right" : "left";
+      ctx.textBaseline = "middle";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.94)";
+      ctx.lineWidth = 3.4;
+      const dx = style === "d65" ? -7 : 7;
+      const dy = style === "d65" ? -8 : 9;
+      ctx.strokeText(label, wx + dx, wy + dy);
+      ctx.fillStyle = style === "d65" ? "#111114" : "#b45309";
+      ctx.fillText(label, wx + dx, wy + dy);
+      ctx.restore();
+    };
+    drawWhitePoint(d65Coord, "D65", "d65");
+    drawWhitePoint(d50Coord, "D50", "d50");
+  }
 
-  // 8) 宽画布右侧竖排图例（附覆盖率与白点图例）
+  ctx.restore(); // 解除绘图区裁切
+
+  // 8) 宽画布内置右侧竖排图例（仅在未启用外置交互图例时绘制）
   if (sideLegend) {
     const rx = originX + plotW + 16;
     let ry = pad.t + 10;
@@ -1206,7 +1281,22 @@ export function drawChromaticityChart(
 
   return {
     mode: isUv ? "uv" : "xy",
+    scale,
+    plotRect: {
+      left: originX,
+      top: originY - plotH,
+      right: originX + plotW,
+      bottom: originY,
+      width: plotW,
+      height: plotH,
+    },
+    view: { xMin, xMax, yMin, yMax },
+    fullBounds: { xMin: 0, xMax: fullXMax, yMin: 0, yMax: fullYMax },
     toScreen: (cx, cy) => [toX(cx), toY(cy)],
+    fromScreen(px, py) {
+      if (px < originX || px > originX + plotW || py < originY - plotH || py > originY) return null;
+      return [xMin + (px - originX) / scale, yMin + (originY - py) / scale];
+    },
     hitTest(px, py, radius = 10) {
       const findBest = (arr, maxR) => {
         let best = null;

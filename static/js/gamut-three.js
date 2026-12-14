@@ -18,10 +18,11 @@ import { labToLinearRgb, resolveToken } from "./components.js";
 // 从 +L* 俯视时色相角 h_ab = atan2(b*, a*) 严格逆时针递增：+a* 红(0°) → +b* 黄(90°) → −a* 绿(180°) → −b* 蓝(270°)）。
 const LAB_SCALE = 1 / 128;
 const GRID_EXTENT = 100 * LAB_SCALE; // a*, b* ∈ [-100, +100]
-const AXIS_TIP = 122 * LAB_SCALE;    // 坐标轴外延至 ±122，确保 4 条色度轴穿出色域外缘清晰可见
+const AXIS_TIP = 112 * LAB_SCALE;    // 坐标轴外延至 ±112，穿出色域外缘同时避免过多无效空白
 const L0_Y = -50 * LAB_SCALE;        // L*=0 底部黑点平面
 const L100_Y = 50 * LAB_SCALE;       // L*=100 顶部白点平面
-const ORTHO_HALF_H = 1.05;           // 正交相机默认半视高，彻底消除透视近大远小畸变
+const ORTHO_HALF_H = 0.68;           // 紧凑科学正交半视高，使 3D 色域体饱满铺满视口
+const ORTHO_HALF_W = 1.04;           // 自适应水平包络半宽，保证窄/宽画布下四轴标签均有舒适留白不贴边
 
 function labPos(lab) {
   return [lab[1] * LAB_SCALE, (lab[0] - 50) * LAB_SCALE, -lab[2] * LAB_SCALE];
@@ -29,18 +30,18 @@ function labPos(lab) {
 
 /* ---------- 3D 轴标文字 Sprite（正交恒定字号，绝不近大远小） ---------- */
 
-function makeAxisLabelSprite(text, colorCss, haloCss, { baseW = 0.28, baseH = 0.095, fontSize = 26 } = {}) {
+function makeAxisLabelSprite(text, colorCss, haloCss, { baseW = 0.27, baseH = 0.09, fontSize = 34 } = {}) {
   const c = document.createElement("canvas");
-  c.width = 184;
-  c.height = 62;
+  c.width = 256;
+  c.height = 84;
   const g = c.getContext("2d");
   g.clearRect(0, 0, c.width, c.height);
   g.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, sans-serif`;
   g.textAlign = "center";
   g.textBaseline = "middle";
   g.lineJoin = "round";
-  g.strokeStyle = haloCss || "rgba(255,255,255,0.94)";
-  g.lineWidth = 7;
+  g.strokeStyle = haloCss || "rgba(255,255,255,0.96)";
+  g.lineWidth = 9;
   g.strokeText(text, c.width / 2, c.height / 2);
   g.fillStyle = colorCss || "#a0a0a8";
   g.fillText(text, c.width / 2, c.height / 2);
@@ -134,12 +135,12 @@ function buildAxesGroup() {
 
   // 3) 端点文字标注（沿 L*=50 赤道外缘 + L* 顶底，全部恒定字号，随缩放自适应）
   const labelSpecs = [
-    ["L*100", [0, L100_Y + 0.19, 0], labelColor],
-    ["L*0", [0, L0_Y - 0.12, 0], labelColor],
-    ["+a* 红", [AXIS_TIP + 0.16, 0.01, 0], "#e6397b"],
-    ["−a* 绿", [-AXIS_TIP - 0.16, 0.01, 0], "#2eb872"],
-    ["+b* 黄", [0, 0.01, -AXIS_TIP - 0.16], "#d9a800"],
-    ["−b* 蓝", [0, 0.01, AXIS_TIP + 0.16], "#2b82f6"],
+    ["L*100", [0, L100_Y + 0.16, 0], labelColor],
+    ["L*0", [0, L0_Y - 0.11, 0], labelColor],
+    ["+a* 红", [AXIS_TIP + 0.13, 0.01, 0], "#e6397b"],
+    ["−a* 绿", [-AXIS_TIP - 0.13, 0.01, 0], "#2eb872"],
+    ["+b* 黄", [0, 0.01, -AXIS_TIP - 0.13], "#d9a800"],
+    ["−b* 蓝", [0, 0.01, AXIS_TIP + 0.13], "#2b82f6"],
   ];
   const labelSprites = [];
   for (const [txt, pos, col] of labelSpecs) {
@@ -155,7 +156,7 @@ function buildAxesGroup() {
     ["+100", [0, -0.05, -GRID_EXTENT]],
     ["−100", [0, -0.05, GRID_EXTENT]],
   ]) {
-    const sp = makeAxisLabelSprite(txt, gridColor, haloColor, { baseW: 0.18, baseH: 0.062, fontSize: 18 });
+    const sp = makeAxisLabelSprite(txt, labelColor, haloColor, { baseW: 0.17, baseH: 0.058, fontSize: 24 });
     sp.position.set(pos[0], pos[1], pos[2]);
     group.add(sp);
     labelSprites.push(sp);
@@ -334,7 +335,7 @@ function buildGamutObjects(data) {
           vColor = aColor;
           vL = aLab;
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = uSize * 3.4;
+          gl_PointSize = uSize * 3.8;
           gl_Position = projectionMatrix * mv;
         }
       `,
@@ -419,15 +420,17 @@ const gamutThree = {
     c.renderer.setPixelRatio(dpr);
     c.renderer.setSize(w, h, false);
 
-    // 正交相机以标准 CIELAB 赤道中性灰原点 (L*=50, a*=0, b*=0) 为观察靶点，零近大远小透视畸变
+    // 正交相机以标准 CIELAB 赤道中性灰原点 (L*=50, a*=0, b*=0) 为观察靶点，按画布宽高比与俯仰角紧致适配
     const th = (state.theta * Math.PI) / 180;
     const ph = (state.phi * Math.PI) / 180;
     const aspect = w / h;
-    const camZoom = Math.min(2.6, Math.max(0.55, 2.75 / (state.zoom || 2.75)));
-    c.camera.left = -ORTHO_HALF_H * aspect;
-    c.camera.right = ORTHO_HALF_H * aspect;
-    c.camera.top = ORTHO_HALF_H;
-    c.camera.bottom = -ORTHO_HALF_H;
+    const pitchHalfH = Math.max(ORTHO_HALF_H, 1.05 * Math.abs(Math.sin(ph)));
+    const baseHalfH = Math.max(pitchHalfH, ORTHO_HALF_W / Math.max(aspect, 0.55));
+    const camZoom = Math.min(3.0, Math.max(0.55, 2.75 / (state.zoom || 2.75)));
+    c.camera.left = -baseHalfH * aspect;
+    c.camera.right = baseHalfH * aspect;
+    c.camera.top = baseHalfH;
+    c.camera.bottom = -baseHalfH;
     c.camera.zoom = camZoom;
     c.camera.position
       .set(Math.cos(ph) * Math.sin(th), Math.sin(ph), Math.cos(ph) * Math.cos(th))
@@ -436,12 +439,12 @@ const gamutThree = {
     c.dir.position.copy(c.camera.position).add(new THREE.Vector3(1.2, 2.4, 1.0));
     c.camera.updateProjectionMatrix();
 
-    // 保持轴端文字在任意缩放倍率下字号恒定清晰（绝不随滚轮放大成巨字或缩成像素点）
+    // 保持轴端文字在任意视口比例与缩放倍率下字号清晰恒定
     if (c.axes?.labelSprites) {
-      const invZ = 1 / Math.sqrt(camZoom);
+      const spriteScale = (baseHalfH / 0.78) / Math.pow(camZoom, 0.75);
       for (const sp of c.axes.labelSprites) {
-        const [bw, bh] = sp.userData.baseScale || [0.28, 0.095];
-        sp.scale.set(bw * invZ, bh * invZ, 1);
+        const [bw, bh] = sp.userData.baseScale || [0.27, 0.09];
+        sp.scale.set(bw * spriteScale, bh * spriteScale, 1);
       }
     }
 

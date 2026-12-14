@@ -398,7 +398,7 @@ def test_frontend_audit_fixes_static():
     assert "closeAllModals()" in router
     assert "AbortController" in router
     assert "aria-current" in router
-    assert "LEGACY_REDIRECTS" in router
+    assert "resolveLegacyRedirect" in router
 
     float_w = (root / "js" / "float-widget.js").read_text(encoding="utf-8")
     assert "is-floating" in float_w
@@ -409,23 +409,27 @@ def test_frontend_audit_fixes_static():
     assert "createDockableWidget" in inspector
     assert "CIECAM16" in inspector
 
-    bridge = (root / "js" / "views" / "bridge.js").read_text(encoding="utf-8")
-    assert "/api/engine/softproof" in bridge
-    assert "/api/engine/devicelink/cube" in bridge
-    assert "safeImageUri" in bridge
+    softproof = (root / "js" / "views" / "factory" / "softproof.js").read_text(encoding="utf-8")
+    assert "/api/engine/softproof" in softproof
+    assert "/api/engine/devicelink/cube" in softproof
+    assert "safeImageUri" in softproof
 
-    sep = (root / "js" / "views" / "separation.js").read_text(encoding="utf-8")
+    sep = (root / "js" / "views" / "factory" / "separation.js").read_text(encoding="utf-8")
     assert "/api/recipes/k-manifold" in sep
-    assert "drawKManifoldChart" in sep
 
-    fw = (root / "js" / "views" / "flywheel.js").read_text(encoding="utf-8")
-    assert "/api/engine/flywheel/fit" in fw
-    assert "active-patches" in fw
+    cal = (root / "js" / "views" / "factory" / "calibration.js").read_text(encoding="utf-8")
+    assert "/api/engine/flywheel/fit" in cal
+    assert "active-patches" in cal
 
-    lab = (root / "js" / "views" / "lab.js").read_text(encoding="utf-8")
-    assert "createGamutView" in lab
-    assert "openProcessIccInspectModal" in lab
-    assert "/api/qc/preferences/2afc" in lab
+    diag = (root / "js" / "views" / "lab" / "diagnostics.js").read_text(encoding="utf-8")
+    assert "drawKManifoldChart" in diag
+
+    gamut = (root / "js" / "views" / "lab" / "gamut.js").read_text(encoding="utf-8")
+    assert "createGamutView" in gamut
+    assert "openProcessIccInspectModal" in gamut
+
+    gma = (root / "js" / "views" / "lab" / "gma.js").read_text(encoding="utf-8")
+    assert "/api/qc/preferences/2afc" in gma
 
     css = (root / "css" / "app.css").read_text(encoding="utf-8")
     assert ".gamut-stage > .gamut-error" in css

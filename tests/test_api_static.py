@@ -27,12 +27,14 @@ def test_root_redirects_to_frontend(api_client):
 def test_static_shell_and_assets(api_client):
     shell = api_client.get("/static/index.html")
     assert shell.status_code == 200
-    assert "输入↔输出映射" in shell.text and f"v{__version__}" in shell.text
+    assert "工厂生产" in shell.text and "色彩实验室" in shell.text
     for path in (
         "/static/css/app.css",
         "/static/js/main.js",
         "/static/js/router.js",
         "/static/js/state.js",
+        "/static/js/terminology.js",
+        "/static/js/workspace-cache.js",
         "/static/js/inspector.js",
         "/static/js/float-widget.js",
         "/static/js/charts.js",
@@ -42,12 +44,22 @@ def test_static_shell_and_assets(api_client):
         assert r.content, path
     css = api_client.get("/static/css/app.css")
     assert "@media print" in css.text
-    bridge_js = api_client.get("/static/js/views/bridge.js")
-    assert "/api/engine/softproof" in bridge_js.text and "/api/engine/devicelink/cube" in bridge_js.text
-    sep_js = api_client.get("/static/js/views/separation.js")
+
+    sp_js = api_client.get("/static/js/views/factory/softproof.js")
+    assert "/api/engine/softproof" in sp_js.text and "/api/engine/devicelink/cube" in sp_js.text
+    sep_js = api_client.get("/static/js/views/factory/separation.js")
     assert "/api/recipes/k-manifold" in sep_js.text and "/api/files/spot-check/cxf" in sep_js.text
-    fw_js = api_client.get("/static/js/views/flywheel.js")
-    assert "/api/engine/flywheel/fit" in fw_js.text and "active-patches" in fw_js.text
-    lab_js = api_client.get("/static/js/views/lab.js")
-    assert "calibration-cube" in lab_js.text and "/api/qc/preferences/2afc" in lab_js.text
-    print("[PASS] 静态外壳与 M4 核心资源 200")
+    cal_js = api_client.get("/static/js/views/factory/calibration.js")
+    assert "/api/engine/flywheel/fit" in cal_js.text and "active-patches" in cal_js.text
+    proc_js = api_client.get("/static/js/views/factory/processes.js")
+    assert "openProcessIccInspectModal" in proc_js.text
+
+    gamut_js = api_client.get("/static/js/views/lab/gamut.js")
+    assert "createGamutView" in gamut_js.text and "createDockableWidget" in gamut_js.text
+    gma_js = api_client.get("/static/js/views/lab/gma.js")
+    assert "/api/engine/gma/compare" in gma_js.text and "/api/qc/preferences/2afc" in gma_js.text
+    diag_js = api_client.get("/static/js/views/lab/diagnostics.js")
+    assert "drawKManifoldChart" in diag_js.text and "drawTviCurvesChart" in diag_js.text
+    hw_js = api_client.get("/static/js/views/lab/hardware.js")
+    assert "calibration-cube" in hw_js.text and "/api/spectral/conditions" in hw_js.text
+    print("[PASS] 双工作域静态外壳与核心资源 200")

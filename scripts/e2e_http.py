@@ -72,10 +72,13 @@ r = client.get("/", follow_redirects=False)
 ok &= check("根路径重定向", r.status_code == 307 and r.headers["location"] == "/static/index.html")
 r = client.get("/static/index.html")
 ok &= check(
-    "前端首页（v0.15 外壳）",
+    "前端首页（双工作域外壳）",
     r.status_code == 200
     and "色彩工坊" in r.text
-    and "v0.15.0" in r.text
+    and "工厂生产" in r.text
+    and "色彩实验室" in r.text
+    and "wb-domain-switch" in r.text
+    and "wb-subnav" in r.text
     and "wb-toolbar" in r.text
     and "wb-statusbar" in r.text
     and "wb-rail" in r.text,
@@ -85,15 +88,21 @@ for path in (
     "/static/js/main.js",
     "/static/js/router.js",
     "/static/js/state.js",
+    "/static/js/terminology.js",
+    "/static/js/workspace-cache.js",
     "/static/js/inspector.js",
     "/static/js/float-widget.js",
     "/static/js/charts.js",
     "/static/js/gamut-three.js",
     "/static/vendor/three/three.module.js",
-    "/static/js/views/bridge.js",
-    "/static/js/views/separation.js",
-    "/static/js/views/flywheel.js",
-    "/static/js/views/lab.js",
+    "/static/js/views/factory/softproof.js",
+    "/static/js/views/factory/separation.js",
+    "/static/js/views/factory/calibration.js",
+    "/static/js/views/factory/processes.js",
+    "/static/js/views/lab/gamut.js",
+    "/static/js/views/lab/gma.js",
+    "/static/js/views/lab/diagnostics.js",
+    "/static/js/views/lab/hardware.js",
 ):
     r = client.get(path)
     ok &= check(f"静态资源 {path}", r.status_code == 200)

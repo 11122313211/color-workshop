@@ -203,10 +203,12 @@ function draw3d(canvas, data, state) {
   }
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
-  const s = Math.min(
-    (w - MARGIN * 2) / Math.max(maxX - minX, 0.001),
-    (h - MARGIN * 2) / Math.max(maxY - minY, 0.001)
-  );
+  const zoomScale = Math.min(3.0, Math.max(0.55, 2.75 / (state.zoom || 2.75)));
+  const s =
+    Math.min(
+      (w - MARGIN * 2) / Math.max(maxX - minX, 0.001),
+      (h - MARGIN * 2) / Math.max(maxY - minY, 0.001)
+    ) * zoomScale;
   const dSpan = Math.max(dMax - dMin, 0.001);
   const toPx = (p) => ({
     sx: w / 2 + (p.sx - cx) * s,
@@ -359,6 +361,13 @@ export function createGamutView(
         </button>
         ${refGamutButtons}`;
 
+  const VIEW_PRESETS = [
+    { id: "iso", label: "等轴", theta: 55, phi: 24, title: "3D 等轴默认视角" },
+    { id: "ab", label: "a*b*", theta: 0, phi: 89.5, title: "正交俯视 a*b* 色度平面" },
+    { id: "la", label: "L*a*", theta: 0, phi: 0, title: "正交正视 L*a* 纵截面" },
+    { id: "lb", label: "L*b*", theta: 90, phi: 0, title: "正交侧视 L*b* 纵截面" },
+  ];
+
   el.innerHTML = `
     <div class="gamut-toolbar">
       ${modeSwitchHtml}
@@ -375,11 +384,23 @@ export function createGamutView(
           <i class="gamut-dot gamut-dot-proc" aria-hidden="true"></i><span>采样点</span>
         </button>
       </div>
-      <span class="gamut-hint" data-role="hint">拖拽旋转 · 双击复位</span>
     </div>
     <div class="gamut-stage">
       <div class="gamut-loading"><span class="spinner"></span>正在经 ICC 采样色域…</div>
       <canvas class="gamut-canvas" hidden></canvas>
+      <div class="gamut-hud gamut-hud-tl" data-role="presets" hidden>
+        ${VIEW_PRESETS.map(
+          (p) =>
+            `<button class="gamut-hud-btn${p.id === "iso" ? " active" : ""}" type="button" data-view-preset="${p.id}" title="${p.title}">${p.label}</button>`
+        ).join("")}
+      </div>
+      <div class="gamut-hud gamut-hud-tr" data-role="zoom-hud" hidden>
+        <button class="gamut-hud-btn" type="button" data-zoom-act="in" title="放大 3D 色域" aria-label="放大 3D 色域">+</button>
+        <button class="gamut-hud-btn" type="button" data-zoom-act="out" title="缩小 3D 色域" aria-label="缩小 3D 色域">−</button>
+        <button class="gamut-hud-btn" type="button" data-zoom-act="reset" title="复位视角与缩放（或双击画布）">复位</button>
+        <span class="gamut-render-badge" hidden></span>
+      </div>
+      <div class="gamut-stage-hint" data-role="hint">CIELAB 等距 · 拖拽旋转 · 滚轮缩放 · 双击复位</div>
       <div class="gamut-tip" hidden></div>
     </div>
     <div class="gamut-controls">
@@ -389,7 +410,6 @@ export function createGamutView(
       <input type="range" class="gamut-slice" min="0" max="100" step="1" value="55" disabled aria-label="L* 切片明度">
       <span class="gamut-slice-val">关</span>
       <span style="flex:1"></span>
-      <span class="gamut-render-badge chip" hidden></span>
       <span class="gamut-sampled"></span>
     </div>
   `;
@@ -434,6 +454,10 @@ export function createGamutView(
 
   function updateBadge() {
     stage.classList.toggle("mode-3d", mode === "3d");
+    const presetHud = el.querySelector('[data-role="presets"]');
+    const zoomHud = el.querySelector('[data-role="zoom-hud"]');
+    if (presetHud) presetHud.hidden = mode !== "3d";
+    if (zoomHud) zoomHud.hidden = mode !== "3d";
     updateLayerUI();
     const b = el.querySelector(".gamut-render-badge");
     if (!b) return;
@@ -442,7 +466,18 @@ export function createGamutView(
       return;
     }
     b.hidden = false;
-    b.textContent = threeState === "ready" ? "WebGL · three.js" : "Canvas 回退";
+    b.textContent = threeState === "ready" ? "WebGL" : "Canvas";
+    b.title = threeState === "ready" ? "WebGL · three.js 硬件加速渲染" : "Canvas 2D 回退渲染";
+  }
+
+  function syncPresetButtons() {
+    el.querySelectorAll("button[data-view-preset]").forEach((btn) => {
+      const p = VIEW_PRESETS.find((x) => x.id === btn.dataset.viewPreset);
+      if (!p) return;
+      const dTheta = Math.min(Math.abs(theta - p.theta), 360 - Math.abs(theta - p.theta));
+      const matched = dTheta < 2 && Math.abs(phi - p.phi) < 2;
+      btn.classList.toggle("active", matched);
+    });
   }
 
   function updateSampledText() {
@@ -456,14 +491,14 @@ export function createGamutView(
     if (picked.length === 1) {
       const g = picked[0];
       const v = covMap[g.id];
-      if (v != null) parts.push(`${g.label} 覆盖 ${(v * 100).toFixed(0)}%`);
+      if (v != null) parts.push(`${g.shortLabel} ${(v * 100).toFixed(0)}%`);
     } else if (picked.length > 1) {
       for (const g of picked) {
         const v = covMap[g.id];
         if (v != null) parts.push(`${g.shortLabel} ${(v * 100).toFixed(0)}%`);
       }
     } else if (data.coverage_srgb != null) {
-      parts.push(`sRGB 覆盖 ${(data.coverage_srgb * 100).toFixed(0)}%`);
+      parts.push(`sRGB ${(data.coverage_srgb * 100).toFixed(0)}%`);
     }
     sampledEl.textContent = parts.join(" · ");
   }
@@ -552,7 +587,7 @@ export function createGamutView(
           glCanvas = document.createElement("canvas");
           glCanvas.className = "gamut-canvas gamut-canvas-gl";
           glCanvas.setAttribute("aria-hidden", "true");
-          stage.insertBefore(glCanvas, tip);
+          canvas.after(glCanvas);
         }
         canvas.hidden = true;
         glCanvas.hidden = false;
@@ -672,8 +707,13 @@ export function createGamutView(
       const dy = e.clientY - lastPointer.y;
       lastPointer = { x: e.clientX, y: e.clientY };
       theta = (theta - dx * 0.5 + 360) % 360;
-      phi = Math.min(88, Math.max(-35, phi + dy * 0.35));
+      phi = Math.min(89.5, Math.max(-45, phi + dy * 0.35));
+      syncPresetButtons();
       schedule();
+      return;
+    }
+    if (e.target.closest(".gamut-hud")) {
+      hideTip();
       return;
     }
     pendingHover = { clientX: e.clientX, clientY: e.clientY };
@@ -702,7 +742,7 @@ export function createGamutView(
   });
   stage.addEventListener("pointerleave", hideTip);
   stage.addEventListener("pointerdown", (e) => {
-    if (mode !== "3d") return;
+    if (mode !== "3d" || e.target.closest(".gamut-hud")) return;
     hideTip();
     dragging = true;
     lastPointer = { x: e.clientX, y: e.clientY };
@@ -715,14 +755,37 @@ export function createGamutView(
     stage.classList.remove("grabbing");
   });
   stage.addEventListener("wheel", (e) => {
-    if (mode !== "3d" || threeState !== "ready") return;
+    if (mode !== "3d") return;
     e.preventDefault();
-    zoom = Math.min(4.5, Math.max(1.25, zoom * (e.deltaY > 0 ? 1.08 : 0.92)));
+    zoom = Math.min(4.5, Math.max(0.95, zoom * (e.deltaY > 0 ? 1.08 : 0.92)));
     schedule();
   }, { passive: false });
-  stage.addEventListener("dblclick", () => {
-    if (mode !== "3d") return;
+  stage.addEventListener("dblclick", (e) => {
+    if (mode !== "3d" || e.target.closest(".gamut-hud")) return;
     theta = 55; phi = 24; zoom = 2.75;
+    syncPresetButtons();
+    schedule();
+  });
+
+  el.querySelector('[data-role="presets"]')?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-view-preset]");
+    if (!btn) return;
+    const p = VIEW_PRESETS.find((x) => x.id === btn.dataset.viewPreset);
+    if (!p) return;
+    theta = p.theta;
+    phi = p.phi;
+    syncPresetButtons();
+    schedule();
+  });
+
+  el.querySelector('[data-role="zoom-hud"]')?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-zoom-act]");
+    if (!btn) return;
+    const act = btn.dataset.zoomAct;
+    if (act === "in") zoom = Math.max(0.95, zoom * 0.84);
+    else if (act === "out") zoom = Math.min(4.5, zoom * 1.18);
+    else if (act === "reset") { theta = 55; phi = 24; zoom = 2.75; }
+    syncPresetButtons();
     schedule();
   });
 

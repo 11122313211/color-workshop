@@ -15,15 +15,21 @@ def _text(api_client, path: str) -> str:
 def test_index_html_has_v15_shell_slots_and_no_legacy_flywheel_pill(api_client):
     html = _text(api_client, "/static/index.html")
     for token in (
+        "wb-domain-switch",
+        "wb-subnav",
         "wb-toolbar",
         "wb-statusbar",
         "wb-rail",
         "left-actions",
         "wb-float-tray",
         "btn-doctor-status",
+        "工厂生产",
+        "色彩实验室",
     ):
         assert token in html, token
     assert "global-flywheel-pill" not in html
+    assert "btn-header-ctx" not in html
+    assert "上下文" not in html
 
 
 def test_float_widget_uses_tray_placeholder_persistence_and_stage_observer(api_client):
@@ -37,18 +43,37 @@ def test_router_passes_toolbar_and_left_actions(api_client):
     text = _text(api_client, "/static/js/router.js")
     assert "toolbar" in text
     assert "leftActions" in text
+    assert "#/factory/softproof" in text
+    assert "#/lab/gamut" in text
 
 
 def test_bridge_view_uses_real_pixel_probe_without_hardcoded_lab(api_client):
-    text = _text(api_client, "/static/js/views/bridge.js")
+    text = _text(api_client, "/static/js/views/factory/softproof.js")
     assert "62.0, 22.0, 20.0" not in text
     assert "updateProbeRgb" in text
+    assert "formatViewingCondition" in text
+    assert "canvas-probe-hud" in text
 
 
 def test_separation_view_exposes_mode_switch_and_cxf_dropzone(api_client):
-    text = _text(api_client, "/static/js/views/separation.js")
+    text = _text(api_client, "/static/js/views/factory/separation.js")
     assert "mode" in text
     assert "sep-cxf-drop" in text
+
+
+def test_lab_gma_uses_real_blind_softproof_images(api_client):
+    text = _text(api_client, "/static/js/views/lab/gma.js")
+    assert "afc-img-box" in text
+    assert "算法已隐藏" in text
+    assert "/api/engine/softproof" in text
+
+
+def test_terminology_and_workspace_cache_contracts(api_client):
+    term = _text(api_client, "/static/js/terminology.js")
+    for token in ("DOMAIN_TABS", "formatViewingCondition", "formatGma", "formatRunPath"):
+        assert token in term, token
+    cache = _text(api_client, "/static/js/workspace-cache.js")
+    assert "workspaceCache" in cache and "ensureSoftproofImage" in cache
 
 
 def test_inspector_dedupes_display_gate_and_exposes_selection_detail(api_client):
@@ -183,6 +208,26 @@ def test_charts_and_gamut_scientific_rigor_contracts(api_client):
     assert "--indigo:" in css
     assert ".lab-gamut-grid" in css
     assert ".chart-hover-tip" in css
+    assert "--lab-gamut-card-h" in css
+    assert "@container cie-card" in css
+    assert ".gamut-hud" in css
+
+    gamut_js = _text(api_client, "/static/js/views/lab/gamut.js")
+    for token in (
+        "lab-layout-slot",
+        "lab-cie-focus",
+        "lab-cie-expand",
+        "lab-gamut-resizer",
+        "data-cie-ref",
+        "computeGamutFocusView",
+    ):
+        assert token in gamut_js, token
+    # 色度图与 3D 视口不得硬编码回退为 360px 固定高度
+    assert "height:360px" not in gamut_js
+    assert 'data-view-preset="' in gamut_view_js
+    assert 'data-zoom-act="' in gamut_view_js
+    assert "fromScreen(" in charts_js
+    assert "ORTHO_HALF_W" in three_js
 
 
 def test_frontend_lab_to_srgb_and_3d_handedness_math():

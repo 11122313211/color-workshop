@@ -1,22 +1,53 @@
-/* hash 路由：4 大色彩工程工作区（#/bridge · #/separation · #/flywheel · #/lab）
- * 兼容旧路径自动重定向（#/recipes → #/separation，#/files → #/bridge，#/processes → #/lab，#/monitor → #/flywheel，#/tools → #/lab）
+/* 双工作域 Hash 路由（工厂生产 #/factory/* · 色彩实验室 #/lab/*）
+ * 完整兼容 v0.15 及更早版本旧路径自动重定向。
  */
 
 import { closeAllModals, closeAllPopovers } from "./components.js";
-import { clearSelection } from "./state.js";
+import { clearSelection, rememberRouteForDomain, setDomain } from "./state.js";
+import { domainFromRoute } from "./terminology.js";
 
-const LEGACY_REDIRECTS = {
-  "#/recipes": "#/separation",
-  "#/files": "#/bridge",
-  "#/processes": "#/lab",
-  "#/monitor": "#/flywheel",
-  "#/tools": "#/lab",
-};
+const DEFAULT_ROUTE = "#/factory/softproof";
+
+function resolveLegacyRedirect(rawHash, queryStr) {
+  const params = new URLSearchParams(queryStr);
+  const tab = params.get("tab") || "";
+  const suffix = queryStr ? `?${queryStr}` : "";
+
+  switch (rawHash) {
+    case "#/bridge":
+    case "#/files":
+      return `#/factory/softproof${suffix}`;
+    case "#/separation":
+    case "#/recipes":
+      return `#/factory/separation${suffix}`;
+    case "#/flywheel":
+    case "#/monitor":
+      return `#/factory/calibration${suffix}`;
+    case "#/processes":
+      return `#/factory/processes${suffix}`;
+    case "#/factory":
+      return "#/factory/softproof";
+    case "#/lab":
+    case "#/tools": {
+      if (tab === "display") return "#/lab/hardware?tab=display";
+      if (tab === "spectral") return "#/lab/hardware?tab=spectral";
+      if (tab === "2afc") return "#/lab/gma";
+      return "#/lab/gamut";
+    }
+    default:
+      return null;
+  }
+}
 
 const routes = [];
 let navToken = 0;
 let activeController = null;
 let activeCleanups = [];
+let activeRouteCallback = null;
+
+export function onRouteResolved(cb) {
+  activeRouteCallback = cb;
+}
 
 function runCleanups() {
   if (activeController) {
@@ -44,6 +75,11 @@ export function register(pattern, renderFn) {
 }
 
 export function navigate(hash) {
+  if (!hash) return;
+  if (location.hash === hash) {
+    resolve();
+    return;
+  }
   location.hash = hash;
 }
 
@@ -54,12 +90,12 @@ async function resolve() {
   closeAllModals();
   clearSelection();
 
-  const raw = location.hash || "#/bridge";
+  const raw = location.hash || DEFAULT_ROUTE;
   const [rawHash, queryStr = ""] = raw.split("?");
-  const firstSeg = "#/" + (rawHash.split("/")[1] || "bridge");
-  if (LEGACY_REDIRECTS[firstSeg]) {
-    const suffix = queryStr ? `?${queryStr}` : "";
-    location.replace(LEGACY_REDIRECTS[firstSeg] + suffix);
+
+  const redirected = resolveLegacyRedirect(rawHash, queryStr);
+  if (redirected) {
+    location.replace(redirected);
     return;
   }
 
@@ -86,9 +122,14 @@ async function resolve() {
       try {
         r.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1])));
       } catch (_) {
-        navigate("#/bridge");
+        navigate(DEFAULT_ROUTE);
         return;
       }
+
+      const domain = domainFromRoute(rawHash);
+      setDomain(domain);
+      rememberRouteForDomain(domain, raw);
+
       const controller = new AbortController();
       activeController = controller;
       const isActive = () => myToken === navToken && !controller.signal.aborted;
@@ -101,7 +142,8 @@ async function resolve() {
         activeCleanups.push(fn);
       };
       params.query = query;
-      params.route = firstSeg;
+      params.route = rawHash;
+      params.domain = domain;
       params.signal = controller.signal;
       params.isActive = isActive;
       params.onCleanup = onCleanup;
@@ -109,7 +151,10 @@ async function resolve() {
       params.toolbar = toolbar;
       params.leftActions = leftActions;
 
-      setActiveNav(firstSeg);
+      if (typeof activeRouteCallback === "function") {
+        activeRouteCallback({ route: rawHash, domain, query });
+      }
+      setActiveNav(rawHash);
       if (stageScroll) stageScroll.scrollTop = 0;
       else if (stage) stage.scrollTop = 0;
       const maybeDispose = await r.renderFn(stage, leftPanel, params);
@@ -117,12 +162,12 @@ async function resolve() {
       return;
     }
   }
-  navigate("#/bridge");
+  location.replace(DEFAULT_ROUTE);
 }
 
-function setActiveNav(hash) {
+export function setActiveNav(routeHash) {
   document.querySelectorAll("[data-route]").forEach((el) => {
-    const active = el.dataset.route === hash;
+    const active = el.dataset.route === routeHash;
     el.classList.toggle("active", active);
     if (active) el.setAttribute("aria-current", "page");
     else el.removeAttribute("aria-current");

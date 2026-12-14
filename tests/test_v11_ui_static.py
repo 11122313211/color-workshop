@@ -13,9 +13,11 @@ def _text(api_client, path: str) -> str:
 
 
 def test_lab_js_exposes_archive_restore_and_dockable_3d_gamut(api_client):
-    text = _text(api_client, "/static/js/views/lab.js")
+    text = _text(api_client, "/static/js/views/lab/gamut.js")
     for phrase in ("归档", "恢复", "createDockableWidget", "createGamutView", "openProcessIccInspectModal"):
         assert phrase in text, phrase
+    proc_text = _text(api_client, "/static/js/views/factory/processes.js")
+    assert "归档" in proc_text and "恢复" in proc_text
     state_text = _text(api_client, "/static/js/state.js")
     assert "include_archived" in state_text
 
@@ -37,7 +39,7 @@ def test_components_modal_sets_labelledby_and_background_inert(api_client):
 
 
 def test_lab_spectral_canvas_exposes_cie15_spd_chart(api_client):
-    text = _text(api_client, "/static/js/views/lab.js")
+    text = _text(api_client, "/static/js/views/lab/hardware.js")
     assert "lab-spd-canvas" in text
     assert "drawSpdChart" in text
     assert "/api/spectral/conditions" in text

@@ -1,18 +1,26 @@
-/* 色彩工坊入口：天头上下文、可拖宽左右栏与图标轨、底部状态条、响应式抽屉、主题、自诊断与 4 工作区路由 */
+/* 色彩工坊入口：双工作域外壳（工厂生产 / 色彩实验室）、天头、二级任务栏、自适应侧栏与状态条 */
 
 import { esc, openModal, popover } from "./components.js";
 import { icon } from "./icons.js";
 import { mountRightInspector } from "./inspector.js";
-import { navigate, register, startRouter } from "./router.js";
+import { navigate, onRouteResolved, register, setActiveNav, startRouter } from "./router.js";
 import {
   bootstrapState,
   getActiveProcess,
+  getLastRouteForDomain,
   refreshDoctor,
   setActiveProcess,
   setDstViewing,
   state,
   subscribe,
 } from "./state.js";
+import {
+  DOMAIN_META,
+  DOMAIN_TABS,
+  DST_VIEWING_LIST,
+  formatDuration,
+  formatRunPath,
+} from "./terminology.js";
 
 function lazyView(loader, exportName) {
   let promise = null;
@@ -38,24 +46,15 @@ function writeStorage(key, value) {
   } catch (_) {}
 }
 
-const LEFT_DEFAULT = 264;
+const LEFT_DEFAULT = 260;
 const LEFT_MIN = 220;
-const LEFT_MAX = 400;
-const RIGHT_DEFAULT = 300;
+const LEFT_MAX = 380;
+const RIGHT_DEFAULT = 296;
 const RIGHT_MIN = 260;
-const RIGHT_MAX = 420;
-
-const VC_OPTIONS = [
-  ["print_booth_d50", "P1 灯箱 D50"],
-  ["print_booth_p2", "P2 灯箱 500lx"],
-  ["office_d65", "办公光 D65"],
-  ["display_proof_d50", "软打样屏 D50"],
-  ["display_srgb_d65", "设计屏 D65"],
-];
+const RIGHT_MAX = 400;
 
 const MQ_WIDE = window.matchMedia("(min-width: 1440px)");
-const MQ_DESKTOP = window.matchMedia("(min-width: 1024px)");
-const MQ_MOBILE = window.matchMedia("(max-width: 767px)");
+const MQ_DESKTOP = window.matchMedia("(min-width: 900px)");
 
 function injectIcons(root = document) {
   root.querySelectorAll("[data-icon]").forEach((el) => {
@@ -223,6 +222,7 @@ function initPanelToggles() {
     if (MQ_WIDE.matches) {
       app.classList.remove("left-collapsed", "right-collapsed");
     } else if (MQ_DESKTOP.matches) {
+      // ≥900px 时左栏保持常驻可见，确保上传与主执行按钮无需寻找抽屉
       app.classList.remove("left-collapsed");
       app.classList.add("right-collapsed");
     } else {
@@ -298,24 +298,13 @@ function initPanelToggles() {
 }
 
 function formatProcessOption(p) {
-  const parts = [
-    p.name,
-    p.icc_meta?.device_space,
-    p.paper,
-    p.measurement_condition,
-  ].filter((v) => v && String(v).trim());
+  const name = String(p.name || "").trim();
+  const paper = String(p.paper || "").trim();
+  const space = String(p.icc_meta?.device_space || "").trim();
+  const parts = [name];
+  if (paper && !name.includes(paper)) parts.push(paper);
+  if (space && !name.includes(space)) parts.push(space);
   return parts.join(" · ");
-}
-
-function formatRunPath(path) {
-  const clean = String(path || "").replace(/^\/api\/(engine|recipes|qc)\/?/, "");
-  return clean || path || "";
-}
-
-function formatDuration(ms) {
-  const n = Number(ms);
-  if (!Number.isFinite(n)) return "";
-  return n >= 1000 ? `${(n / 1000).toFixed(2)}s` : `${Math.round(n)}ms`;
 }
 
 const DOCTOR_CHECK_LABELS = {
@@ -333,15 +322,17 @@ async function openDoctorModal() {
   }
   const d = state.doctor || {};
   const checks = Array.isArray(d.checks) ? d.checks : [];
+  const verdict = String(d.verdict || d.status || "PASS").toUpperCase();
+  const verdictLabel = verdict === "PASS" ? "运行正常" : verdict === "WARN" ? "存在提醒" : "需排查异常";
   const html = `
     <div class="modal-head">
-      <h3 class="modal-title" style="margin:0">色彩工坊环境自诊断</h3>
+      <h3 class="modal-title" style="margin:0">系统环境自诊断</h3>
       <button class="btn btn-sm" type="button" data-doc-close>关闭</button>
     </div>
     <div style="display:flex;flex-direction:column;gap:8px">
       <div class="row" style="justify-content:space-between">
-        <span>状态：<strong>${esc(d.verdict || d.status || "unknown")}</strong></span>
-        <span class="mono">v${esc(d.version || "0.15.0")}</span>
+        <span>检测结论：<strong>${esc(verdictLabel)}</strong></span>
+        <span class="mono" style="color:var(--label-2)">色彩工坊 v${esc(d.version || "0.15.0")}</span>
       </div>
       ${checks
         .map((c) => {
@@ -359,26 +350,87 @@ async function openDoctorModal() {
   m.modal.querySelector("[data-doc-close]")?.addEventListener("click", () => m.close());
 }
 
+function renderDomainChrome(activeRoute = "") {
+  const domain = state.domain === "lab" ? "lab" : "factory";
+  const app = document.getElementById("wb-app");
+  if (app) app.dataset.domain = domain;
+
+  document.querySelectorAll("[data-domain-tab]").forEach((btn) => {
+    const active = btn.dataset.domainTab === domain;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+
+  const vcLabel = document.getElementById("global-vc-label");
+  if (vcLabel) vcLabel.textContent = domain === "lab" ? "观色" : "灯光";
+
+  const tabs = DOMAIN_TABS[domain] || DOMAIN_TABS.factory;
+  const subnav = document.getElementById("wb-subnav");
+  if (subnav) {
+    subnav.innerHTML = `
+      <div class="wb-subnav-tabs" role="navigation" aria-label="${esc(DOMAIN_META[domain].label)}任务导航">
+        ${tabs
+          .map(
+            (t) => `<button class="wb-subnav-btn" type="button" data-route="${esc(t.route)}" title="${esc(t.title)}">
+              ${icon(t.icon)}<span>${esc(t.label)}</span>
+            </button>`
+          )
+          .join("")}
+      </div>
+      <div class="wb-subnav-hint">${esc(DOMAIN_META[domain].desc)}</div>
+    `;
+    subnav.querySelectorAll("[data-route]").forEach((btn) => {
+      btn.addEventListener("click", () => navigate(btn.dataset.route));
+    });
+  }
+
+  const tabbar = document.getElementById("wb-tabbar");
+  if (tabbar) {
+    tabbar.innerHTML = tabs
+      .map(
+        (t) => `<button class="wb-tab-btn" type="button" data-route="${esc(t.route)}">
+          ${icon(t.icon)}<span>${esc(t.label)}</span>
+        </button>`
+      )
+      .join("");
+    tabbar.querySelectorAll("[data-route]").forEach((btn) => {
+      btn.addEventListener("click", () => navigate(btn.dataset.route));
+    });
+  }
+
+  if (activeRoute) setActiveNav(activeRoute);
+  syncHeaderControls();
+  syncStatusBar();
+}
+
 function syncHeaderControls() {
   const procSel = document.getElementById("global-process-select");
   const vcSel = document.getElementById("global-vc-select");
+  const domain = state.domain;
 
   if (procSel) {
     const activeList = state.processes.filter((p) => !p.is_archived);
     const cur = getActiveProcess();
     if (!activeList.length) {
-      procSel.innerHTML = `<option value="">未导入工艺 ICC</option>`;
+      procSel.innerHTML = `<option value="">未导入印刷工艺</option><option value="__manage__">＋ 导入 / 管理工艺…</option>`;
     } else {
-      procSel.innerHTML = activeList
-        .map(
-          (p) =>
-            `<option value="${esc(p.id)}" ${cur && p.id === cur.id ? "selected" : ""}>${esc(formatProcessOption(p))}</option>`
-        )
-        .join("");
+      procSel.innerHTML =
+        activeList
+          .map(
+            (p) =>
+              `<option value="${esc(p.id)}" ${cur && p.id === cur.id ? "selected" : ""}>${esc(formatProcessOption(p))}</option>`
+          )
+          .join("") + `<option value="__manage__">＋ 导入 / 管理工艺…</option>`;
     }
   }
 
-  if (vcSel) vcSel.value = state.dstViewing;
+  if (vcSel) {
+    vcSel.innerHTML = DST_VIEWING_LIST.map(
+      (v) =>
+        `<option value="${esc(v.id)}" ${state.dstViewing === v.id ? "selected" : ""}>${esc(domain === "lab" ? v.short : v.factory)}</option>`
+    ).join("");
+    vcSel.value = state.dstViewing;
+  }
 }
 
 function syncStatusBar() {
@@ -388,15 +440,18 @@ function syncStatusBar() {
   const dispText = document.getElementById("sb-disp-text");
   const docDot = document.getElementById("doctor-dot");
   const lastRunEl = document.getElementById("sb-last-run");
+  const isLab = state.domain === "lab";
 
   const fw = state.flywheelStatus;
   if (fwDot && fwText) {
     if (fw && fw.active) {
       fwDot.className = "sb-dot ok";
-      fwText.textContent = `飞轮 v${fw.version} · ${fw.n_unique}块`;
+      fwText.textContent = isLab
+        ? `三层校准 v${fw.version} · ${fw.n_unique} 块`
+        : `机台已校准 v${fw.version} · ${fw.n_unique} 块`;
     } else {
       fwDot.className = "sb-dot";
-      fwText.textContent = "纯 ICC";
+      fwText.textContent = isLab ? "纯 ICC 基线" : "标准 ICC（未校准）";
     }
   }
 
@@ -404,13 +459,13 @@ function syncStatusBar() {
   if (dispDot && dispText) {
     if (disp?.status === "ok") {
       dispDot.className = "sb-dot ok";
-      dispText.textContent = "显示器 ✓";
+      dispText.textContent = "显示器 校准有效";
     } else if (disp?.status === "expiring") {
       dispDot.className = "sb-dot warn";
-      dispText.textContent = "显示器 !";
+      dispText.textContent = "显示器 建议复校";
     } else {
       dispDot.className = "sb-dot";
-      dispText.textContent = "显示器 —";
+      dispText.textContent = "显示器 未登记";
     }
   }
 
@@ -419,12 +474,13 @@ function syncStatusBar() {
     docDot.className = `status-dot ${ok ? "ok" : "warn"}`;
   }
 
+  // 工厂模式隐藏开发耗时明细，仅实验室模式展示中文运算名称与耗时
   if (lastRunEl) {
-    if (state.lastRun) {
+    if (isLab && state.lastRun) {
       lastRunEl.hidden = false;
       const dur = formatDuration(state.lastRun.ms);
-      const shortPath = formatRunPath(state.lastRun.path);
-      lastRunEl.textContent = `上次运算 ${dur}${shortPath ? ` · ${shortPath}` : ""}`;
+      const friendly = formatRunPath(state.lastRun.path);
+      lastRunEl.textContent = `最近计算：${friendly} · ${dur}`;
     } else {
       lastRunEl.hidden = true;
     }
@@ -445,23 +501,23 @@ function buildDisplayPopoverContent() {
     disp?.status === "ok"
       ? "校准有效"
       : disp?.status === "expiring"
-      ? "即将到期"
+      ? "建议复校"
       : disp?.status_label || "未登记";
   wrap.innerHTML = `
     <div class="row" style="justify-content:space-between;gap:8px">
-      <strong style="font-size:12px">软打样显示器门禁</strong>
+      <strong style="font-size:12px">软打样显示器状态</strong>
       <span class="badge ${badgeClass}">${esc(badgeText)}</span>
     </div>
-    <div style="font-size:12px;color:var(--label)">${esc(disp?.name || "未激活显示器档案")}</div>
-    <div style="font-size:11.5px;color:var(--label-2)">${esc(disp?.message || "登记并校准显示器后可获得实测白点/亮度观察条件")}</div>
-    <button class="btn btn-sm btn-block" type="button" data-go-display>管理显示器档案</button>
+    <div style="font-size:12px;color:var(--label)">${esc(disp?.name || "尚未登记软打样显示器")}</div>
+    <div style="font-size:11.5px;color:var(--label-2)">${esc(disp?.message || "登记并导入屏幕实测数据后，可监控亮度漂移并导出校色 3D LUT")}</div>
+    <button class="btn btn-sm btn-block" type="button" data-go-display>前往实验室管理显示器</button>
   `;
   return wrap;
 }
 
 function bindStatusBarEvents() {
   document.getElementById("sb-flywheel")?.addEventListener("click", () => {
-    navigate("#/flywheel");
+    navigate(state.domain === "lab" ? "#/lab/diagnostics" : "#/factory/calibration");
   });
 
   document.getElementById("btn-doctor-status")?.addEventListener("click", openDoctorModal);
@@ -517,7 +573,7 @@ function bindStatusBarEvents() {
       hoverPop.el.addEventListener("mouseleave", scheduleClose);
       content.querySelector("[data-go-display]")?.addEventListener("click", () => {
         hoverPop?.close({ restoreFocus: false });
-        navigate("#/lab?tab=display");
+        navigate("#/lab/hardware?tab=display");
       });
     };
 
@@ -529,80 +585,25 @@ function bindStatusBarEvents() {
 }
 
 function bindHeaderEvents() {
-  document.querySelectorAll("[data-route]").forEach((btn) => {
-    btn.addEventListener("click", () => navigate(btn.dataset.route));
+  document.querySelectorAll("[data-domain-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetDomain = btn.dataset.domainTab === "lab" ? "lab" : "factory";
+      if (targetDomain === state.domain) return;
+      navigate(getLastRouteForDomain(targetDomain));
+    });
   });
 
   document.getElementById("global-process-select")?.addEventListener("change", (e) => {
+    if (e.target.value === "__manage__") {
+      syncHeaderControls();
+      navigate("#/factory/processes");
+      return;
+    }
     setActiveProcess(e.target.value);
   });
+
   document.getElementById("global-vc-select")?.addEventListener("change", (e) => {
     setDstViewing(e.target.value);
-  });
-
-  const ctxBtn = document.getElementById("btn-header-ctx");
-  ctxBtn?.addEventListener("click", () => {
-    const wrap = document.createElement("div");
-    wrap.className = "wb-ctx-popover";
-    const fw = state.flywheelStatus;
-    const disp = state.activeDisplayStatus;
-    const doc = state.doctor;
-    const docOk = doc && (doc.verdict === "PASS" || doc.status === "pass" || doc.ok === true);
-
-    wrap.innerHTML = `
-      <div class="field">
-        <label for="pop-vc-select">目标观色条件（CIECAM16）</label>
-        <select id="pop-vc-select" class="input">
-          ${VC_OPTIONS.map(
-            ([val, label]) =>
-              `<option value="${val}" ${state.dstViewing === val ? "selected" : ""}>${esc(label)}</option>`
-          ).join("")}
-        </select>
-      </div>
-      ${
-        MQ_MOBILE.matches
-          ? `
-        <div class="popover-sep"></div>
-        <button class="popover-menu-btn" type="button" data-ctx-act="flywheel">
-          <span class="sb-dot ${fw?.active ? "ok" : ""}"></span>
-          <span>${fw?.active ? `飞轮 v${fw.version} · ${fw.n_unique}块` : "飞轮：纯 ICC"}</span>
-        </button>
-        <button class="popover-menu-btn" type="button" data-ctx-act="display">
-          <span class="sb-dot ${disp?.status === "ok" ? "ok" : disp?.status === "expiring" ? "warn" : ""}"></span>
-          <span>显示器：${esc(disp?.name || disp?.status_label || "未登记")}</span>
-        </button>
-        <button class="popover-menu-btn" type="button" data-ctx-act="doctor">
-          <span class="status-dot ${doc ? (docOk ? "ok" : "warn") : ""}"></span>
-          <span>环境自诊断（${esc(doc?.verdict || doc?.status || "检查")}）</span>
-        </button>
-        ${
-          state.lastRun
-            ? `<div style="font-size:11px;color:var(--label-3);padding:2px 6px">上次运算 ${esc(formatDuration(state.lastRun.ms))} · ${esc(formatRunPath(state.lastRun.path))}</div>`
-            : ""
-        }
-      `
-          : ""
-      }
-    `;
-
-    const pop = popover(ctxBtn, wrap, { placement: "bottom-end" });
-    if (!pop) return;
-
-    wrap.querySelector("#pop-vc-select")?.addEventListener("change", (e) => {
-      setDstViewing(e.target.value);
-    });
-    wrap.querySelector('[data-ctx-act="flywheel"]')?.addEventListener("click", () => {
-      pop.close({ restoreFocus: false });
-      navigate("#/flywheel");
-    });
-    wrap.querySelector('[data-ctx-act="display"]')?.addEventListener("click", () => {
-      pop.close({ restoreFocus: false });
-      navigate("#/lab?tab=display");
-    });
-    wrap.querySelector('[data-ctx-act="doctor"]')?.addEventListener("click", () => {
-      pop.close({ restoreFocus: false });
-      openDoctorModal();
-    });
   });
 }
 
@@ -661,10 +662,21 @@ function createSplashController() {
   };
 }
 
-register("#/bridge", lazyView(() => import("./views/bridge.js"), "renderBridgeView"));
-register("#/separation", lazyView(() => import("./views/separation.js"), "renderSeparationView"));
-register("#/flywheel", lazyView(() => import("./views/flywheel.js"), "renderFlywheelView"));
-register("#/lab", lazyView(() => import("./views/lab.js"), "renderLabView"));
+// 工厂生产 4 视图
+register("#/factory/softproof", lazyView(() => import("./views/factory/softproof.js"), "renderFactorySoftproofView"));
+register("#/factory/separation", lazyView(() => import("./views/factory/separation.js"), "renderFactorySeparationView"));
+register("#/factory/calibration", lazyView(() => import("./views/factory/calibration.js"), "renderFactoryCalibrationView"));
+register("#/factory/processes", lazyView(() => import("./views/factory/processes.js"), "renderFactoryProcessesView"));
+
+// 色彩实验室 4 视图
+register("#/lab/gamut", lazyView(() => import("./views/lab/gamut.js"), "renderLabGamutView"));
+register("#/lab/gma", lazyView(() => import("./views/lab/gma.js"), "renderLabGmaView"));
+register("#/lab/diagnostics", lazyView(() => import("./views/lab/diagnostics.js"), "renderLabDiagnosticsView"));
+register("#/lab/hardware", lazyView(() => import("./views/lab/hardware.js"), "renderLabHardwareView"));
+
+onRouteResolved(({ route }) => {
+  renderDomainChrome(route);
+});
 
 initTheme();
 injectIcons();
@@ -674,11 +686,17 @@ bindHeaderEvents();
 bindStatusBarEvents();
 bindGlobalDragGuard();
 mountRightInspector();
+renderDomainChrome();
+
 subscribe((topic) => {
+  if (topic === "domain") {
+    renderDomainChrome();
+  }
   if (topic === "process" || topic === "viewing" || topic === "bootstrap" || topic === "all") {
     syncHeaderControls();
   }
   if (
+    topic === "domain" ||
     topic === "process" ||
     topic === "flywheel" ||
     topic === "displays" ||

@@ -1,6 +1,7 @@
-/* 全局工作台上下文状态（工艺、飞轮状态、观察条件、实时色貌探针） */
+/* 全局工作台状态总线（工作域、工艺、机台校准状态、观察条件、实时取色/色貌探针） */
 
 import { apiGet, apiPost } from "./api.js";
+import { DOMAIN_META } from "./terminology.js";
 
 const listeners = new Set();
 
@@ -21,7 +22,14 @@ function writeStorage(key, value) {
   }
 }
 
+const initialDomain = readStorage("cw.domain", "factory") === "lab" ? "lab" : "factory";
+
 export const state = {
+  domain: initialDomain, // "factory" | "lab"
+  lastRouteByDomain: {
+    factory: readStorage("cw.lastRoute.factory", DOMAIN_META.factory.defaultRoute),
+    lab: readStorage("cw.lastRoute.lab", DOMAIN_META.lab.defaultRoute),
+  },
   processes: [],
   activeProcessId: readStorage("cw.activeProcessId", ""),
   flywheelStatus: null,
@@ -33,13 +41,39 @@ export const state = {
   health: null,
   lastRun: null,
   selection: null,
-  /** 焦点色探针：{ label, lab: [L,a,b], appearance: {...} } */
+  /** 焦点色探针：{ label, lab: [L,a,b], rgb255: [r,g,b]|null, rgbSpace: string|null, appearance: {...} } */
   probe: {
     label: "中性灰 L50",
     lab: [50.0, 0.0, 0.0],
+    rgb255: null,
+    rgbSpace: null,
     appearance: null,
   },
 };
+
+export function setDomain(nextDomain) {
+  const clean = nextDomain === "lab" ? "lab" : "factory";
+  if (state.domain === clean) return;
+  state.domain = clean;
+  writeStorage("cw.domain", clean);
+  emit("domain");
+}
+
+export function rememberRouteForDomain(domain, fullHash) {
+  const clean = domain === "lab" ? "lab" : "factory";
+  if (!fullHash || !fullHash.startsWith("#/")) return;
+  state.lastRouteByDomain[clean] = fullHash;
+  writeStorage(`cw.lastRoute.${clean}`, fullHash);
+}
+
+export function getLastRouteForDomain(domain) {
+  const clean = domain === "lab" ? "lab" : "factory";
+  const saved = state.lastRouteByDomain[clean];
+  if (saved && saved.startsWith(clean === "lab" ? "#/lab/" : "#/factory/")) {
+    return saved;
+  }
+  return DOMAIN_META[clean].defaultRoute;
+}
 
 export function setLastRun(info) {
   state.lastRun = info || null;
@@ -175,6 +209,8 @@ export async function updateProbeLab(lab, label = "") {
   if (!Array.isArray(lab) || lab.length !== 3) return;
   const clean = lab.map((v) => Number(v) || 0);
   state.probe.lab = clean;
+  state.probe.rgb255 = null;
+  state.probe.rgbSpace = null;
   if (label) state.probe.label = label;
   const seq = ++probeSeq;
   try {
@@ -195,6 +231,8 @@ export async function updateProbeLab(lab, label = "") {
 export async function updateProbeRgb(rgb01, rgbSpace = "srgb", label = "") {
   if (!Array.isArray(rgb01) || rgb01.length !== 3) return;
   const clean = rgb01.map((v) => Math.min(1, Math.max(0, Number(v) || 0)));
+  state.probe.rgb255 = clean.map((v) => Math.round(v * 255));
+  state.probe.rgbSpace = rgbSpace || "srgb";
   if (label) state.probe.label = label;
   const seq = ++probeSeq;
   try {
@@ -230,14 +268,13 @@ export async function bootstrapState({ onStage } = {}) {
     if (health && health.engine_ready === false) {
       report("正在预热色彩科学引擎…", 52);
     } else {
-      report("载入工艺库与观察条件…", 58);
+      report("载入印刷工艺库与观色条件…", 58);
     }
     await refreshProcesses({ throwOnError: true, silent: true });
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err : new Error("无法连接后端服务") };
   }
 
-  // 非关键首屏数据后台异步水合（不阻塞路由首绘与交互）
   refreshDisplays();
   refreshDoctor();
   updateProbeLab(state.probe.lab, state.probe.label);

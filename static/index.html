@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>色彩工坊 · 印刷色彩工程工作台</title>
+  <title>色彩工坊 · 印刷色彩工作台</title>
   <script>
     (function () {
       try {
@@ -12,7 +12,6 @@
         document.documentElement.dataset.theme = dark ? "dark" : "light";
       } catch (_) {}
 
-      // 若 ES 模块链接/加载异常（如旧缓存错配），避免启动屏永久卡死，自动暴露刷新入口
       function showEarlyBootError(msg) {
         if (window.__cwBootTakenOver) return;
         var el = document.getElementById("cw-splash");
@@ -85,16 +84,8 @@
       visibility: hidden;
       pointer-events: none;
     }
-    .cw-reg-mark {
-      width: 84px;
-      height: 84px;
-      overflow: visible;
-    }
-    .cw-reg-cross {
-      stroke: var(--sp-line);
-      stroke-width: 1;
-      fill: none;
-    }
+    .cw-reg-mark { width: 84px; height: 84px; overflow: visible; }
+    .cw-reg-cross { stroke: var(--sp-line); stroke-width: 1; fill: none; }
     .cw-reg-plate {
       mix-blend-mode: var(--sp-blend);
       transform-box: fill-box;
@@ -106,100 +97,23 @@
     .cw-reg-y { animation: cw-reg-y 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
     .cw-reg-k { animation: cw-reg-k 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
     #cw-splash.is-done .cw-reg-plate,
-    #cw-splash.is-error .cw-reg-plate {
-      animation: none;
-      transform: translate(0, 0);
-    }
-    @keyframes cw-reg-c {
-      0%, 100% { transform: translate(-4.5px, -3.5px); opacity: 0.78; }
-      45%, 65% { transform: translate(0, 0); opacity: 0.92; }
-    }
-    @keyframes cw-reg-m {
-      0%, 100% { transform: translate(4.5px, -3.5px); opacity: 0.78; }
-      45%, 65% { transform: translate(0, 0); opacity: 0.92; }
-    }
-    @keyframes cw-reg-y {
-      0%, 100% { transform: translate(-3.5px, 4.5px); opacity: 0.82; }
-      45%, 65% { transform: translate(0, 0); opacity: 0.95; }
-    }
-    @keyframes cw-reg-k {
-      0%, 100% { transform: translate(2.5px, 2.5px); opacity: 0.5; }
-      45%, 65% { transform: translate(0, 0); opacity: 0.85; }
-    }
-    .cw-sp-title {
-      display: flex;
-      align-items: baseline;
-      gap: 8px;
-      font-size: 17px;
-      font-weight: 600;
-      letter-spacing: 0.04em;
-    }
-    .cw-sp-ver {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--sp-fg-2);
-      padding: 1px 6px;
-      border-radius: 99px;
-      border: 1px solid var(--sp-line);
-    }
-    .cw-sp-sub {
-      font-size: 11.5px;
-      color: var(--sp-fg-2);
-      letter-spacing: 0.06em;
-      margin-top: -8px;
-    }
-    .cw-sp-track {
-      width: 196px;
-      height: 2px;
-      border-radius: 99px;
-      background: var(--sp-track);
-      overflow: hidden;
-      margin-top: 2px;
-    }
-    .cw-sp-bar {
-      width: 18%;
-      height: 100%;
-      border-radius: 99px;
-      background: linear-gradient(90deg, #00a6d6, #e12573, #f2b800);
-      transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-    .cw-sp-status {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 11.5px;
-      color: var(--sp-fg-2);
-      min-height: 16px;
-    }
-    .cw-sp-error {
-      max-width: 340px;
-      padding: 12px 14px;
-      border-radius: 9px;
-      background: var(--sp-card);
-      border: 1px solid var(--sp-line);
-      text-align: center;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      font-size: 12.5px;
-    }
+    #cw-splash.is-error .cw-reg-plate { animation: none; transform: translate(0, 0); }
+    @keyframes cw-reg-c { 0%, 100% { transform: translate(-4.5px, -3.5px); opacity: 0.78; } 45%, 65% { transform: translate(0, 0); opacity: 0.92; } }
+    @keyframes cw-reg-m { 0%, 100% { transform: translate(4.5px, -3.5px); opacity: 0.78; } 45%, 65% { transform: translate(0, 0); opacity: 0.92; } }
+    @keyframes cw-reg-y { 0%, 100% { transform: translate(-3.5px, 4.5px); opacity: 0.82; } 45%, 65% { transform: translate(0, 0); opacity: 0.95; } }
+    @keyframes cw-reg-k { 0%, 100% { transform: translate(2.5px, 2.5px); opacity: 0.5; } 45%, 65% { transform: translate(0, 0); opacity: 0.85; } }
+    .cw-sp-title { display: flex; align-items: baseline; gap: 8px; font-size: 17px; font-weight: 600; letter-spacing: 0.04em; }
+    .cw-sp-ver { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; font-weight: 500; color: var(--sp-fg-2); padding: 1px 6px; border-radius: 99px; border: 1px solid var(--sp-line); }
+    .cw-sp-sub { font-size: 11.5px; color: var(--sp-fg-2); letter-spacing: 0.06em; margin-top: -8px; }
+    .cw-sp-track { width: 196px; height: 2px; border-radius: 99px; background: var(--sp-track); overflow: hidden; margin-top: 2px; }
+    .cw-sp-bar { width: 18%; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #00a6d6, #e12573, #f2b800); transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .cw-sp-status { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--sp-fg-2); min-height: 16px; }
+    .cw-sp-error { max-width: 340px; padding: 12px 14px; border-radius: 9px; background: var(--sp-card); border: 1px solid var(--sp-line); text-align: center; display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; }
     .cw-sp-error[hidden] { display: none; }
     .cw-sp-err-msg { color: var(--sp-fg-2); line-height: 1.5; }
     .cw-sp-err-actions { display: flex; justify-content: center; gap: 8px; }
-    .cw-sp-btn {
-      font: inherit;
-      font-size: 12px;
-      padding: 5px 12px;
-      border-radius: 6px;
-      border: 1px solid var(--sp-line);
-      background: transparent;
-      color: var(--sp-fg);
-      cursor: pointer;
-    }
-    .cw-sp-btn-primary {
-      background: #0071e3;
-      border-color: #0071e3;
-      color: #ffffff;
-    }
+    .cw-sp-btn { font: inherit; font-size: 12px; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--sp-line); background: transparent; color: var(--sp-fg); cursor: pointer; }
+    .cw-sp-btn-primary { background: #0071e3; border-color: #0071e3; color: #ffffff; }
     @media (prefers-reduced-motion: reduce) {
       .cw-reg-plate { animation: none !important; transform: translate(0, 0) !important; }
       #cw-splash { transition: opacity 120ms linear, visibility 120ms; }
@@ -209,7 +123,6 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0%' stop-color='%2300bcd4'/><stop offset='50%25' stop-color='%23e91e63'/><stop offset='100%25' stop-color='%23ffc107'/></linearGradient></defs><rect width='100' height='100' rx='22' fill='url(%23g)'/></svg>">
 </head>
 <body>
-  <!-- 首字节内联 CMYK 套准启动屏：承接引擎预热与首屏拉取，就绪后自动淡出销毁 -->
   <div id="cw-splash" role="status" aria-live="polite" aria-label="色彩工坊正在启动">
     <svg class="cw-reg-mark" viewBox="0 0 88 88" aria-hidden="true">
       <circle class="cw-reg-cross" cx="44" cy="44" r="28" />
@@ -235,11 +148,8 @@
         <circle cx="44" cy="44" r="2.2" fill="var(--sp-k)" />
       </g>
     </svg>
-    <div class="cw-sp-title">
-      <span>色彩工坊</span>
-      <span class="cw-sp-ver">v0.15.0</span>
-    </div>
-    <div class="cw-sp-sub">ISO 3664 · 印刷色彩工程工作台</div>
+    <div class="cw-sp-title"><span>色彩工坊</span><span class="cw-sp-ver">v0.15.0</span></div>
+    <div class="cw-sp-sub">工厂生产 · 色彩实验室</div>
     <div class="cw-sp-track" id="cw-splash-track"><div class="cw-sp-bar" id="cw-splash-bar"></div></div>
     <div class="cw-sp-status" id="cw-splash-status">连接本地色彩引擎…</div>
     <div class="cw-sp-error" id="cw-splash-error" hidden>
@@ -251,88 +161,73 @@
     </div>
   </div>
 
-  <div class="wb-app" id="wb-app">
-    <!-- 顶部天头：固定高度 48px，普通流不遮挡主区 -->
+  <div class="wb-app" id="wb-app" data-domain="factory">
+    <!-- ① 顶部天头 44px：双域主切换 + 全局工艺与看样灯光 -->
     <header class="wb-header" role="banner">
       <div class="wb-header-left">
-        <button class="icon-btn" id="btn-toggle-left" type="button" title="折叠/展开左侧参数栏" aria-label="折叠或展开左侧参数栏" aria-expanded="true">
+        <button class="icon-btn" id="btn-toggle-left" type="button" title="折叠或展开左侧参数栏" aria-label="折叠或展开左侧参数栏" aria-expanded="true">
           <span data-icon="panelLeft"></span>
         </button>
-        <a class="wb-brand" href="#/bridge">
+        <a class="wb-brand" href="#/factory/softproof">
           <span class="wb-logo" aria-hidden="true"></span>
           <span class="wb-brand-title">色彩工坊</span>
-          <span class="wb-ver">v0.15.0</span>
         </a>
-        <nav class="wb-nav" aria-label="主工作区导航">
-          <button class="wb-nav-btn" type="button" data-route="#/bridge" title="输入↔输出映射" aria-label="输入↔输出映射">
-            <span data-icon="compare"></span><span class="wb-nav-label">映射</span>
+        <div class="wb-domain-switch" id="wb-domain-switch" role="tablist" aria-label="工作域切换">
+          <button class="wb-domain-btn active" type="button" role="tab" aria-selected="true" data-domain-tab="factory">
+            <span data-icon="printer"></span><span>工厂生产</span>
           </button>
-          <button class="wb-nav-btn" type="button" data-route="#/separation" title="分色与 K-流形" aria-label="分色与 K-流形">
-            <span data-icon="sliders"></span><span class="wb-nav-label">分色</span>
+          <button class="wb-domain-btn" type="button" role="tab" aria-selected="false" data-domain-tab="lab">
+            <span data-icon="flask"></span><span>色彩实验室</span>
           </button>
-          <button class="wb-nav-btn" type="button" data-route="#/flywheel" title="飞轮与校准闭环" aria-label="飞轮与校准闭环">
-            <span data-icon="activity"></span><span class="wb-nav-label">飞轮</span>
-          </button>
-          <button class="wb-nav-btn" type="button" data-route="#/lab" title="设备与光谱实验室" aria-label="设备与光谱实验室">
-            <span data-icon="flask"></span><span class="wb-nav-label">实验室</span>
-          </button>
-        </nav>
+        </div>
       </div>
 
       <div class="wb-header-right">
-        <!-- 全局工艺与观察条件选择器（全页唯一归属） -->
-        <div class="wb-ctx-group" aria-label="全局工艺与观察条件">
-          <label class="wb-ctx-item wb-ctx-proc" title="目标输出印刷工艺 ICC">
+        <div class="wb-ctx-group" aria-label="印刷工艺与看样灯光">
+          <label class="wb-ctx-item wb-ctx-proc" title="目标印刷机与纸张 ICC 工艺">
             <span class="wb-ctx-label">工艺</span>
-            <select id="global-process-select" class="wb-select" aria-label="选择目标工艺"></select>
+            <select id="global-process-select" class="wb-select" aria-label="选择目标印刷工艺"></select>
           </label>
-          <label class="wb-ctx-item wb-ctx-vc" title="观色环境条件（CIECAM16）">
-            <span class="wb-ctx-label">观色</span>
-            <select id="global-vc-select" class="wb-select" aria-label="选择目标观色条件">
-              <option value="print_booth_d50">P1 灯箱 D50</option>
-              <option value="print_booth_p2">P2 灯箱 500lx</option>
-              <option value="office_d65">办公光 D65</option>
-              <option value="display_proof_d50">软打样屏 D50</option>
-              <option value="display_srgb_d65">设计屏 D65</option>
-            </select>
+          <label class="wb-ctx-item wb-ctx-vc" title="看样灯箱与照明条件">
+            <span class="wb-ctx-label" id="global-vc-label">灯光</span>
+            <select id="global-vc-select" class="wb-select wb-select-vc" aria-label="选择看样灯光条件"></select>
           </label>
         </div>
-
-        <button class="btn btn-sm wb-ctx-more" id="btn-header-ctx" type="button" title="上下文与系统状态" aria-label="上下文与系统状态" aria-expanded="false">
-          <span>上下文</span><span data-icon="chevronD"></span>
-        </button>
 
         <button class="icon-btn" id="theme-btn" type="button" data-theme-toggle title="切换明暗主题" aria-label="切换明暗主题">
           <span data-icon="moon"></span>
         </button>
-        <button class="icon-btn" id="btn-toggle-right" type="button" title="折叠/展开右侧检查面板" aria-label="折叠或展开右侧检查面板" aria-expanded="true">
+        <button class="icon-btn" id="btn-toggle-right" type="button" title="折叠或展开右侧取色探针面板" aria-label="折叠或展开右侧取色探针面板" aria-expanded="true">
           <span data-icon="panelRight"></span>
         </button>
       </div>
     </header>
 
-    <!-- 三栏工作台主体（普通流布局，侧栏可拖拽调宽；1024-1439 右栏收为图标轨） -->
+    <!-- ② 域内二级任务导航条 36px：始终完整中文，按工作域动态渲染 4 个任务页签 -->
+    <nav class="wb-subnav" id="wb-subnav" aria-label="当前工作区任务导航"></nav>
+
+    <!-- ③④⑤ 三栏工作台主体（≥900px 左栏默认常驻，右栏 ≥1440px 常驻 / 900–1439px 收为图标轨） -->
     <div class="wb-body">
-      <aside class="wb-left" id="wb-left" aria-label="当前工作区参数栏">
+      <aside class="wb-left" id="wb-left" aria-label="当前任务参数栏">
         <div class="wb-panel-scroll wb-panel-inner" id="left-panel"></div>
         <div class="wb-panel-actions" id="left-actions" hidden></div>
         <div class="wb-resizer wb-resizer-left" data-resize="left" role="separator" aria-orientation="vertical" aria-label="拖拽调整左侧参数栏宽度" tabindex="0"></div>
       </aside>
 
       <main class="wb-stage" id="wb-stage" tabindex="-1">
-        <div class="wb-toolbar" id="wb-toolbar" role="toolbar" aria-label="工作区工具条" hidden></div>
+        <div class="wb-toolbar" id="wb-toolbar" role="toolbar" aria-label="画布与操作工具条" hidden></div>
         <div class="wb-stage-inner" id="view"></div>
       </main>
 
       <div class="wb-drawer-backdrop" id="wb-drawer-backdrop" hidden></div>
 
-      <aside class="wb-right" id="wb-right" aria-label="色貌探针与选中项检查器">
-        <div class="wb-resizer wb-resizer-right" data-resize="right" role="separator" aria-orientation="vertical" aria-label="拖拽调整右侧检查器宽度" tabindex="0"></div>
+      <aside class="wb-right" id="wb-right" aria-label="取色探针与详情面板">
+        <div class="wb-resizer wb-resizer-right" data-resize="right" role="separator" aria-orientation="vertical" aria-label="拖拽调整右侧面板宽度" tabindex="0"></div>
         <div class="wb-panel-scroll wb-panel-inner" id="right-panel"></div>
       </aside>
 
-      <nav class="wb-rail" id="wb-rail" aria-label="检查器">
-        <button class="icon-btn" type="button" data-rail="probe" title="色貌探针" aria-label="色貌探针">
+      <nav class="wb-rail" id="wb-rail" aria-label="右侧面板快捷展开">
+        <button class="icon-btn" type="button" data-rail="probe" title="取色 / 色貌探针" aria-label="取色或色貌探针">
           <span data-icon="crosshair"></span>
         </button>
         <button class="icon-btn" type="button" data-rail="detail" title="选中项详情" aria-label="选中项详情">
@@ -341,36 +236,31 @@
       </nav>
     </div>
 
-    <!-- 底部状态条（24px，集中展示只读状态与最小化浮窗托盘） -->
+    <!-- ⑥ 底部状态条 24px：机台校准 / 显示器 / 系统自诊断 / 实验室运算耗时 / 浮窗托盘 -->
     <footer class="wb-statusbar" id="wb-statusbar" role="status">
       <div class="wb-status-items">
-        <button class="sb-item" id="sb-flywheel" type="button" title="查看飞轮与校准闭环">
+        <button class="sb-item" id="sb-flywheel" type="button" title="查看机台校准状态">
           <span class="sb-dot" id="sb-fw-dot"></span>
-          <span id="sb-fw-text">纯 ICC</span>
+          <span id="sb-fw-text">标准 ICC</span>
         </button>
-        <button class="sb-item" id="sb-display" type="button" title="软打样显示器门禁状态" aria-expanded="false">
+        <button class="sb-item" id="sb-display" type="button" title="软打样显示器状态" aria-expanded="false">
           <span class="sb-dot" id="sb-disp-dot"></span>
-          <span id="sb-disp-text">显示器 —</span>
+          <span id="sb-disp-text">显示器 未登记</span>
         </button>
         <button class="sb-item" id="btn-doctor-status" type="button" title="系统环境自诊断" aria-label="系统环境自诊断">
           <span class="status-dot" id="doctor-dot"></span>
-          <span>自诊断</span>
+          <span>系统自诊断</span>
         </button>
         <span class="sb-item sb-static" id="sb-last-run" hidden></span>
       </div>
       <div class="wb-float-tray" id="wb-float-tray" aria-label="最小化浮窗托盘"></div>
     </footer>
 
-    <!-- 窄屏底部导航栏（<768px） -->
-    <nav class="wb-tabbar" aria-label="移动端主导航">
-      <button class="wb-tab-btn" type="button" data-route="#/bridge"><span data-icon="compare"></span><span>映射</span></button>
-      <button class="wb-tab-btn" type="button" data-route="#/separation"><span data-icon="sliders"></span><span>分色</span></button>
-      <button class="wb-tab-btn" type="button" data-route="#/flywheel"><span data-icon="activity"></span><span>飞轮</span></button>
-      <button class="wb-tab-btn" type="button" data-route="#/lab"><span data-icon="flask"></span><span>实验室</span></button>
-    </nav>
+    <!-- 移动端底部任务栏（<768px，随当前工作域动态更新） -->
+    <nav class="wb-tabbar" id="wb-tabbar" aria-label="移动端任务导航"></nav>
   </div>
 
-  <!-- 浮动画中画宿主层（z-index: 45-47，活动范围限定在主区矩形内） -->
+  <!-- 浮动画中画宿主层（活动范围严格限定在 #wb-stage 主区矩形内） -->
   <div class="wb-float-host" id="wb-float-host" aria-live="off"></div>
 
   <script type="module" src="/static/js/main.js"></script>
