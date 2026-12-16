@@ -3,9 +3,9 @@
 [![CI](https://github.com/11122313211/color-workshop/actions/workflows/ci.yml/badge.svg)](https://github.com/11122313211/color-workshop/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776ab?logo=python&logoColor=white)](./requirements.txt)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.162-009688?logo=fastapi&logoColor=white)](./app/main.py)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green)](./LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue)](./LICENSE)
 
-> 面向**印刷色彩工程**的**跨媒介色貌映射、约束分色与小样本闭环飞轮平台**（FastAPI + 原生 ES Module + Three.js，零前端构建，MIT 许可）。
+> 面向**印刷色彩工程**的**跨媒介色貌映射、约束分色与小样本闭环飞轮平台**（FastAPI + 原生 ES Module + Three.js，零前端构建，GNU AGPL-3.0 许可）。
 >
 > 注：旧版印前 ERP/拼版/签样交付完整代码已永久封存于 Git 标签 `v0.13-prepress-archive`。
 
@@ -93,3 +93,15 @@ color-workshop/
 │   └── js/                  # state.js · float-widget.js · inspector.js · charts.js · views/{bridge,separation,flywheel,lab}.js
 └── tests/                   # 255+ 自动化测试（含 M1/M2/M3/M4 专项验证、v0.15 布局契约与精度基线）
 ```
+
+---
+
+## 开源协议
+
+Copyright (C) 2026 色彩工坊 (Color Workshop) 作者
+
+本项目采用 **GNU Affero General Public License v3.0（GNU AGPL-3.0）** 开源许可发布，完整条款见 [`LICENSE`](./LICENSE)。若您修改本项目并通过网络向用户提供服务，须依据 AGPL-3.0 第 13 条向远端交互用户提供对应修改版本的完整源代码。
+
+仓内随附的第三方资产保留其原始许可协议：
+- `static/vendor/three/`：Three.js（MIT License，详见 [`static/vendor/three/LICENSE.txt`](./static/vendor/three/LICENSE.txt)）
+- `tests/fixtures/icc/`：LittleCMS testbed 测试 ICC（MIT License，详见 [`tests/fixtures/icc/THIRD-PARTY-LICENSES.md`](./tests/fixtures/icc/THIRD-PARTY-LICENSES.md)）

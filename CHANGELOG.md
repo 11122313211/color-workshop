@@ -6,6 +6,9 @@
 
 ## [Unreleased]
 
+### 变更（Changed）
+- 开源协议由 MIT 变更为 **GNU AGPL-3.0**（详见 [`LICENSE`](./LICENSE)），同步更新 `pyproject.toml`（PEP 639 `AGPL-3.0-only`）与 `README.md`。
+
 ---
 
 ## [0.15.0] - 2026-12-13

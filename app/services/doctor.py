@@ -6,7 +6,7 @@
 - 数据目录读写权限与磁盘可用空间检查（探针文件写后即删，无残留）；
 - 数据完整性只读摘要（复用 ``integrity.build_report``）；
 - 可选外部印前 CLI 探测（ArgyllCMS ``spotread`` / Ghostscript ``gs``），
-  仅做只读 PATH 探测，不引入任何 AGPL 源码耦合。
+  仅做只读 PATH 探测，不随仓捆绑外部二进制工具。
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ REQUIRED_DEPS: tuple[tuple[str, str], ...] = (
 
 OPTIONAL_DEPS: tuple[tuple[str, str], ...] = ()
 
-# 仅探测用户本机是否安装可选外部 CLI（AGPL 工具绝不随仓分发）
+# 仅探测用户本机是否安装可选外部 CLI（外部二进制工具不随仓分发）
 OPTIONAL_EXTERNAL_TOOLS: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ("argyll_spotread", ("spotread", "spotread.exe"), "ArgyllCMS 分光光度计实测桥接（可选）"),
     ("ghostscript", ("gs", "gswin64c", "gswin32c"), "Ghostscript TAC/分色预览桥接（可选）"),
