@@ -1,6 +1,6 @@
 # 色彩工坊依赖（Python 3.12+ 实测 3.14）
 # 算法层：lcms2 经 Pillow ImageCms + colour-science + coloraide
-fastapi==0.168.1
+fastapi==0.168.3
 uvicorn==0.58.0
 pillow==13.0.0
 numpy==2.5.5
